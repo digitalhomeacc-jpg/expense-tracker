@@ -131,6 +131,14 @@ def watchdog(camera):
             os._exit(3)
 
 
+def already_running(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
 def local_addresses():
     addrs = set()
     try:
@@ -241,6 +249,18 @@ def create_app(cfg, settings, camera, recorder, notifier):
         return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame",
                         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
+    @app.get("/frame")
+    def frame():
+        """Newest frame for the live view. The phone asks for the next one only after showing
+        this one, so frames can never pile up and the picture stays live on slow connections."""
+        try:
+            after = int(request.args.get("after", "-1"))
+        except ValueError:
+            after = -1
+        seq, jpeg = camera.wait_frame(after, timeout=2)
+        return Response(jpeg, mimetype="image/jpeg",
+                        headers={"Cache-Control": "no-store", "X-Seq": str(seq)})
+
     @app.get("/snapshot.jpg")
     def snapshot():
         _, jpeg = camera.wait_frame(-1, timeout=0)
@@ -252,6 +272,7 @@ def create_app(cfg, settings, camera, recorder, notifier):
             "camera": camera.status,
             "live": camera.is_live(),
             "fps": round(camera.fps, 1),
+            "stream_max_fps": cfg["stream_max_fps"],
             **recorder.status(),
             "storage_bytes": cam_mod.storage_used(rec_dir),
             "max_storage_gb": cfg["max_storage_gb"],
@@ -311,6 +332,10 @@ def create_app(cfg, settings, camera, recorder, notifier):
 def main():
     setup_logging()
     cfg = load_config()
+    if already_running(cfg["port"]):
+        log.error("Room Cam is already running (port %d is in use). Not starting a second copy.", cfg["port"])
+        logging.shutdown()
+        sys.exit(2)
     keep_awake()
 
     camera = cam_mod.Camera(cfg)
@@ -332,7 +357,7 @@ def main():
         log.info("  http://%s:%d", a, port)
 
     from waitress import serve
-    serve(app, host="0.0.0.0", port=port, threads=16, channel_timeout=60, ident="roomcam")
+    serve(app, host="0.0.0.0", port=port, threads=32, channel_timeout=60, ident="roomcam")
 
 
 if __name__ == "__main__":

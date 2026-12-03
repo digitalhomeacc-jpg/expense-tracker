@@ -255,9 +255,47 @@ $$('.tabs button').forEach(b => b.onclick = () => show(b.dataset.tab));
 $$('.go-set').forEach(a => a.onclick = e => { e.preventDefault(); show('set'); });
 
 // ---------- live stream (stopped while the app is in the background to save data)
-function startStream() { live.src = '/stream?t=' + Date.now(); }
-function stopStream() { live.removeAttribute('src'); }
-live.onerror = () => setTimeout(() => { if (!document.hidden && tab === 'live') startStream(); }, 3000);
+// The phone fetches one frame at a time and asks for the next only after showing it,
+// so a slow connection lowers the frame rate instead of building up delay.
+let streamGen = 0, streamAbort = null, shownFrames = 0, viewFps = 0, streamOk = false;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function streamLoop(gen) {
+  let seq = -1, fails = 0;
+  while (gen === streamGen) {
+    const t0 = performance.now();
+    streamAbort = new AbortController();
+    const timer = setTimeout(() => streamAbort.abort(), 8000);   // a dead connection is retried after 8 s
+    try {
+      const r = await fetch('/frame?after=' + seq, { cache: 'no-store', signal: streamAbort.signal });
+      if (r.status === 401) { location.href = '/login'; return; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      seq = Number(r.headers.get('X-Seq'));
+      const url = URL.createObjectURL(await r.blob());
+      if (gen !== streamGen) { URL.revokeObjectURL(url); return; }
+      const prev = live.src;
+      live.src = url;
+      await live.decode().catch(() => {});
+      if (prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+      shownFrames++; fails = 0; streamOk = true;
+    } catch (e) {
+      if (gen !== streamGen) return;
+      fails++; streamOk = false; updateConnBadge();
+      await sleep(Math.min(5000, 500 * fails));
+      continue;
+    } finally { clearTimeout(timer); }
+    const gap = 1000 / ((ST && ST.stream_max_fps) || 30) - (performance.now() - t0);
+    if (gap > 0) await sleep(gap);
+  }
+}
+function startStream() { stopStream(); streamLoop(++streamGen); }
+function stopStream() { streamGen++; if (streamAbort) streamAbort.abort(); }
+setInterval(() => { viewFps = shownFrames; shownFrames = 0; updateConnBadge(); }, 1000);
+function updateConnBadge() {
+  const b = $('b-conn');
+  if (!streamOk) { b.textContent = 'RECONNECTING…'; b.style.background = 'rgba(239,68,68,.85)'; }
+  else if (ST && !ST.live) { b.textContent = 'NO CAMERA'; b.style.background = 'rgba(239,68,68,.85)'; }
+  else { b.textContent = `LIVE · ${viewFps} fps`; b.style.background = 'rgba(34,197,94,.85)'; }
+}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopStream(); else if (tab === 'live') startStream();
 });
@@ -360,8 +398,7 @@ async function refreshStatus() {
     const s = ST = await api('/api/status');
     $('b-rec').classList.toggle('hidden', !s.recording);
     $('b-motion').classList.toggle('hidden', !s.motion);
-    $('b-conn').textContent = s.live ? 'LIVE' : 'NO CAMERA';
-    $('b-conn').style.background = s.live ? 'rgba(34,197,94,.85)' : 'rgba(239,68,68,.85)';
+    updateConnBadge();
     $('s-cam').textContent = s.live ? `OK · ${s.fps} fps` : s.camera;
     const b = s.storage_bytes, used = b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB';
     $('s-disk').textContent = `${used} of ${s.max_storage_gb} GB`;
@@ -375,8 +412,7 @@ async function refreshStatus() {
     $('meter-mark').style.left = pct(s.trigger_level) + '%';
     $('meter-text').textContent = s.motion ? 'Motion detected!' : (s.live ? 'No motion' : 'Camera offline');
   } catch (e) {
-    $('b-conn').textContent = 'OFFLINE';
-    $('b-conn').style.background = 'rgba(239,68,68,.85)';
+    streamOk = false; updateConnBadge();
   }
 }
 setInterval(() => { if (!document.hidden && tab !== 'rec') refreshStatus(); }, 1000);

@@ -99,7 +99,7 @@ Storage estimate at 720p: motion mode usually uses tens to a few hundred MB a da
 - **No night vision**: the OBSBOT Meet has no infrared light, so in a dark room it will see almost nothing. A small lamp left on solves this.
 - **Lights switching on, or strong sunlight changes,** can trigger a motion clip. That's normal.
 - **Privacy**: live video and recordings stay on your laptop. With Tailscale the connection is encrypted from end to end and only your devices can reach it. **Don't** port-forward 8080 on your router. Use Tailscale instead.
-- **If live view freezes** after the phone has been locked for a while, tap **Reconnect** or switch tabs.
+- **Live view never falls behind**: on a slow connection it shows fewer frames per second, but they're always current. The badge on the video shows the frame rate you're actually getting. If the connection drops, it reconnects by itself.
 - **Logs** are in `logs\roomcam.log`, with recording errors in `logs\ffmpeg.log`.
 - **Keep the laptop ventilated**, especially with the lid closed. Running it all the time is fine, but heat isn't.
 
