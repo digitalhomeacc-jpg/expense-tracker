@@ -379,7 +379,16 @@ async function startTalk() {
   try {
     talkStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch (e) {
-    toast('Microphone not allowed'); return;
+    const why = {
+      NotAllowedError: 'The iPhone/iPad blocked the microphone for this page.\n\nFix: Settings > Apps > Safari > Microphone > choose "Ask" or "Allow". ' +
+                       'Also in Safari: tap "aA" next to the address > Website Settings > Microphone > Allow. Then close and reopen Room Cam and tap Talk again.',
+      NotReadableError: 'The microphone is busy. End any phone call or FaceTime, close apps that record sound, and try again.',
+      NotFoundError: 'No microphone was found on this device.',
+      OverconstrainedError: 'This device\'s microphone does not support the requested settings.',
+      SecurityError: 'Microphone use is blocked on this device (check Screen Time > Content & Privacy Restrictions > Microphone).',
+    }[e && e.name];
+    alert(why || ('Could not use the microphone: ' + (e && (e.name + ' ' + e.message))));
+    return;
   }
   talking = true;
   setAudioSession();
