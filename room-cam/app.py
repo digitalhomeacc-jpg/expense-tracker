@@ -3,6 +3,7 @@
 import ctypes
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import logging.handlers
@@ -51,6 +52,7 @@ DEFAULTS = {
     "max_storage_gb": 50,
     "ffmpeg_path": "",
     "audio_device": "OBSBOT",
+    "tailscale_only": True,
     "ntfy_topic": "",
     "ntfy_server": "https://ntfy.sh",
     "ntfy_cooldown_seconds": 0,
@@ -142,6 +144,23 @@ def already_running(port):
         return False
 
 
+# Tailscale gives every device an address in these ranges. Traffic from them can only arrive
+# through Tailscale's encrypted tunnel, from devices signed in to your Tailscale account.
+TAILSCALE_NETS = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
+
+
+def allowed_client(addr, tailscale_only):
+    if not tailscale_only:
+        return True
+    try:
+        ip = ipaddress.ip_address((addr or "").split("%")[0])
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or any(ip in net for net in TAILSCALE_NETS)
+
+
 def local_addresses():
     addrs = set()
     try:
@@ -169,6 +188,21 @@ def create_app(cfg, settings, camera, recorder, notifier, mic, speaker):
     for size, name in ((512, "icon.png"), (180, "apple-touch-icon.png")):
         if not (DATA / name).exists():
             cam_mod.make_icon(DATA / name, size)
+
+    blocked_log = {}
+
+    @app.before_request
+    def tailscale_only():
+        """Turn away anything that isn't this laptop or one of your Tailscale devices."""
+        ip = request.remote_addr or "?"
+        if allowed_client(ip, cfg["tailscale_only"]):
+            return None
+        if time.time() - blocked_log.get(ip, 0) > 3600:
+            blocked_log[ip] = time.time()
+            log.warning("Blocked a connection from %s (not a Tailscale device)", ip)
+        return Response("Room Cam only accepts connections from your Tailscale devices.\n"
+                        "Turn on Tailscale on this device and use the laptop's Tailscale address.",
+                        403, mimetype="text/plain")
 
     public = {"/login", "/manifest.webmanifest", "/icon.png", "/apple-touch-icon.png", "/favicon.ico"}
 
@@ -384,10 +418,19 @@ def main():
 
     app = create_app(cfg, settings, camera, recorder, notifier, mic, speaker)
     port = cfg["port"]
-    log.info("Room Cam running. Open one of these on your iPhone/iPad:")
-    log.info("  http://%s:%d   (Tailscale name - works from anywhere)", socket.gethostname().lower(), port)
-    for a in local_addresses():
+    addrs = local_addresses()
+    ts_addrs = [a for a in addrs if allowed_client(a, True)]
+    log.info("Room Cam running. Open this on your iPhone/iPad (with Tailscale switched on):")
+    for a in ts_addrs:
         log.info("  http://%s:%d", a, port)
+    if not ts_addrs:
+        log.info("  (Tailscale isn't connected on this laptop yet)")
+    if cfg["tailscale_only"]:
+        log.info("Tailscale-only mode: other networks (home Wi-Fi, hotspot) are blocked.")
+    else:
+        for a in addrs:
+            if a not in ts_addrs:
+                log.info("  http://%s:%d   (home network)", a, port)
 
     from waitress import serve
     serve(app, host="0.0.0.0", port=port, threads=32, channel_timeout=60, ident="roomcam")

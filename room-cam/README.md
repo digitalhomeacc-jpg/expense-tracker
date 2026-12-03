@@ -42,7 +42,7 @@ Tailscale creates a private, encrypted network between your own devices. You don
    `<laptop-name>` is the name Tailscale shows for your laptop, for example `http://my-laptop:8080`. The `100.x.y.z` address Tailscale shows for it also works.
 4. Tap **Share → Add to Home Screen**. Room Cam now opens like an app, with its own icon.
 
-At home, without Tailscale, you can also use the laptop's Wi-Fi address that appears in the start.bat window (for example `http://192.168.1.20:8080`).
+**Room Cam only accepts your Tailscale devices** (plus the laptop itself, at `http://localhost:8080`). Home Wi-Fi, hotspot and internet connections are turned away before they reach the login page. So keep Tailscale switched on on your iPhone and iPad, even at home. To allow home Wi-Fi devices without Tailscale, set `"tailscale_only": false` in `config.json`.
 
 ## 3. Make it run 24/7
 
@@ -111,6 +111,7 @@ Recording mode, alerts, sensitivity and ignore areas are set in the app's **Sett
 | `retention_days` | `14` | Delete recordings older than this |
 | `max_storage_gb` | `50` | Delete the oldest recordings when they use more than this |
 | `recordings_dir` | `recordings` | Where clips are saved (it can be another drive, for example `D:\\RoomCam`) |
+| `tailscale_only` | `true` | Accept only Tailscale devices and the laptop itself. Set it to `false` to also allow devices on your home network. |
 | `audio_device` | `OBSBOT` | Which microphone to use: part of its name, or `off` for no sound. If no microphone matches, the default one is used. |
 | `ffmpeg_path` | auto | Full path to `ffmpeg.exe` if Room Cam can't find it |
 
@@ -120,7 +121,11 @@ Storage estimate at 720p: motion mode usually uses tens to a few hundred MB a da
 
 - **No night vision**: the OBSBOT Meet has no infrared light, so in a dark room it will see almost nothing. A small lamp left on solves this.
 - **Lights switching on, or strong sunlight changes,** can trigger a motion clip. That's normal.
-- **Privacy**: live video and recordings stay on your laptop. With Tailscale the connection is encrypted from end to end and only your devices can reach it. **Don't** port-forward 8080 on your router. Use Tailscale instead.
+- **Privacy and security**: live video and recordings stay on your laptop. Only devices signed in to your Tailscale account can connect, and they still need the password. To keep it that way:
+  - Use a long password that you don't use anywhere else.
+  - **Turn on two-step verification** on the Google, Microsoft or Apple account you use for Tailscale.
+  - Keep a Windows sign-in password on the laptop.
+  - **Never** port-forward 8080 on your router, and **never** use `tailscale funnel`, because both would put Room Cam on the public internet. (`tailscale serve` is fine, because it's private to your devices.)
 - **Live view never falls behind**: on a slow connection it shows fewer frames per second, but they're always current. The badge on the video shows the frame rate you're actually getting. If the connection drops, it reconnects by itself.
 - **Logs** are in `logs\roomcam.log`, with recording errors in `logs\ffmpeg.log`.
 - **Keep the laptop ventilated**, especially with the lid closed. Running it all the time is fine, but heat isn't.
