@@ -2,6 +2,7 @@
 
 import collections
 import datetime as dt
+import json
 import logging
 import os
 import re
@@ -152,38 +153,113 @@ class Camera:
             return self.seq, self.frame, self.jpeg
 
 
-class Notifier:
-    """Optional phone alerts through ntfy (free app for iPhone/iPad)."""
+SENSITIVITY_AREA = {1: 4.0, 2: 2.0, 3: 1.0, 4: 0.5, 5: 0.25}  # % of picture the moving object must cover
+GRID_W, GRID_H = 16, 9                                          # ignore-zone grid
+RECORD_FPS_CHOICES = (5, 10, 15, 20, 25, 30)
+TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
-    def __init__(self, cfg):
-        self.topic = cfg["ntfy_topic"].strip()
+
+class Settings:
+    """Settings that can be changed from the phone. Saved in data/settings.json."""
+
+    def __init__(self, path, initial):
+        self.path = path
+        self.lock = threading.Lock()
+        data = {}
+        for k, v in initial.items():
+            try:
+                data[k] = self._validate(k, v)
+            except ValueError:
+                raise SystemExit(f"Invalid starting value for {k}: {v!r}")
+        if path.exists():
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                for k, v in saved.items():
+                    try:
+                        data[k] = self._validate(k, v)
+                    except ValueError:
+                        log.warning("Ignoring invalid saved setting %s", k)
+            except (OSError, ValueError):
+                log.warning("Could not read %s - using defaults", path)
+        self.data = data
+        self._save()
+
+    @staticmethod
+    def _validate(key, v):
+        ok = {
+            "record_mode": lambda: v in ("motion", "manual", "continuous"),
+            "alerts_enabled": lambda: isinstance(v, bool),
+            "alert_snapshot": lambda: isinstance(v, bool),
+            "alert_gap_seconds": lambda: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 3600,
+            "sensitivity": lambda: v in SENSITIVITY_AREA and not isinstance(v, bool),
+            "record_fps": lambda: v in RECORD_FPS_CHOICES and not isinstance(v, bool),
+            "ntfy_topic": lambda: isinstance(v, str) and bool(TOPIC_RE.match(v)),
+            "ignore_zones": lambda: isinstance(v, str) and len(v) == GRID_W * GRID_H and set(v) <= {"0", "1"},
+            "public_url": lambda: isinstance(v, str) and len(v) <= 200
+                                  and (v == "" or v.startswith(("http://", "https://"))),
+        }.get(key)
+        if ok is None:
+            raise ValueError(f"Unknown setting: {key}")
+        if not ok():
+            raise ValueError(f"Invalid value for {key}")
+        return v
+
+    def get(self):
+        with self.lock:
+            return dict(self.data)
+
+    def update(self, changes):
+        if not isinstance(changes, dict):
+            raise ValueError("Expected an object")
+        clean = {k: self._validate(k, v) for k, v in changes.items()}
+        with self.lock:
+            self.data.update(clean)
+            self._save()
+        return self.get()
+
+    def _save(self):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+
+class Notifier:
+    """Phone alerts through ntfy (free app for iPhone/iPad)."""
+
+    def __init__(self, cfg, settings):
         self.server = cfg["ntfy_server"].rstrip("/")
-        self.cooldown = cfg["ntfy_cooldown_seconds"]
-        self.attach = cfg["ntfy_attach_snapshot"]
-        self.click_url = cfg["public_url"]
+        self.settings = settings
         self.last = 0.0
 
     def motion(self, jpeg):
-        if not self.topic or time.time() - self.last < self.cooldown:
+        s = self.settings.get()
+        if not s["alerts_enabled"] or time.time() - self.last < s["alert_gap_seconds"]:
             return
         self.last = time.time()
-        threading.Thread(target=self._send, args=(jpeg,), daemon=True).start()
-
-    def _send(self, jpeg):
         msg = "Motion detected at " + dt.datetime.now().strftime("%H:%M:%S")
+        threading.Thread(target=self._send_quietly, args=(s, msg, jpeg), daemon=True).start()
+
+    def test(self, jpeg):
+        """Send a test alert now. Raises on failure so the app can show the error."""
+        self.send(self.settings.get(), "Test alert - notifications are working.", jpeg)
+
+    def _send_quietly(self, s, msg, jpeg):
+        try:
+            self.send(s, msg, jpeg)
+        except Exception as exc:  # never let alerts break recording
+            log.warning("Notification failed: %s", exc)
+
+    def send(self, s, msg, jpeg):
         headers = {"Title": "Room Cam", "Tags": "rotating_light", "Priority": "high"}
-        if self.click_url:
-            headers["Click"] = self.click_url
-        if self.attach:
+        if s["public_url"]:
+            headers["Click"] = s["public_url"]
+        if s["alert_snapshot"] and jpeg:
             headers.update({"Filename": "snapshot.jpg", "Message": msg})
             body = jpeg
         else:
             body = msg.encode()
-        try:
-            req = urllib.request.Request(f"{self.server}/{self.topic}", data=body, headers=headers, method="PUT")
-            urllib.request.urlopen(req, timeout=15).read()
-        except Exception as exc:  # never let alerts break recording
-            log.warning("Notification failed: %s", exc)
+        req = urllib.request.Request(f'{self.server}/{s["ntfy_topic"]}', data=body, headers=headers, method="PUT")
+        urllib.request.urlopen(req, timeout=15).read()
 
 
 def find_ffmpeg(cfg, base):
@@ -194,10 +270,15 @@ def find_ffmpeg(cfg, base):
 
 
 class Recorder:
-    """Watches frames for motion and writes H.264 MP4 clips (plays on iPhone/iPad)."""
+    """Detects motion, sends alerts and writes H.264 MP4 clips (they play on iPhone/iPad).
 
-    def __init__(self, cfg, camera, notifier, base, log_dir):
+    Recording modes: "motion" (automatic), "manual" (only when Record is pressed) and
+    "continuous" (24/7 in segments). The Record button works in every mode.
+    """
+
+    def __init__(self, cfg, settings, camera, notifier, base, log_dir):
         self.cfg = cfg
+        self.settings = settings
         self.cam = camera
         self.notifier = notifier
         self.dir = Path(cfg["recordings_dir"])
@@ -205,47 +286,53 @@ class Recorder:
             self.dir = base / self.dir
         self.dir.mkdir(parents=True, exist_ok=True)
         self.log_dir = log_dir
-        self.mode = cfg["record_mode"]
-        self.fps = cfg["record_fps"]
         self.ffmpeg = find_ffmpeg(cfg, base)
-        self.armed = self.mode != "off"
-        self.preroll = collections.deque(maxlen=max(1, int(cfg["preroll_seconds"] * self.fps)))
-        self.motion = False
+        self.preroll = collections.deque(maxlen=1)
+        self.manual = False
+        self.motion = False          # motion seen in the latest frame
+        self.event_active = False    # inside a motion event (motion + quiet period after it)
         self.motion_level = 0.0
         self.last_motion = 0.0
         self.active = False
+        self.kind = None
         self.proc = None
         self.tmp_path = None
         self.clip_started = 0.0
+        self.clip_fps = None
         self._bg = None
         self._warmup_until = 0.0
+        self._cand_since = 0.0
+        self._last_cand = 0.0
+        self._last_detect = 0.0
+        self._mask_cache = (None, None, None)
         self._lock = threading.Lock()
 
         if self.ffmpeg:
             log.info("Recording with ffmpeg: %s", self.ffmpeg)
         else:
-            log.warning("ffmpeg not found: motion events will be saved as photos only (no video).")
-            if self.mode == "continuous":
-                log.warning("Continuous recording needs ffmpeg - switching to motion mode.")
-                self.mode = "motion"
+            log.warning("ffmpeg not found: recordings will be saved as photos only (no video).")
         for stale in self.dir.rglob("*.tmp"):
             stale.unlink(missing_ok=True)
 
     def start(self):
         threading.Thread(target=self._run, name="recorder", daemon=True).start()
 
-    def set_armed(self, armed):
+    def set_manual(self, on):
         with self._lock:
-            self.armed = bool(armed) and self.mode != "off"
-            log.info("Recording %s", "armed" if self.armed else "disarmed")
+            self.manual = bool(on)
+            log.info("Manual recording %s", "started" if self.manual else "stopped")
 
     def _run(self):
-        interval = 1 / self.fps
         next_t = time.monotonic()
         last_seq = -1
         was_live = False
         while True:
-            next_t += interval
+            s = self.settings.get()
+            fps = s["record_fps"]
+            want_len = max(1, int(self.cfg["preroll_seconds"] * fps))
+            if self.preroll.maxlen != want_len:
+                self.preroll = collections.deque(self.preroll, maxlen=want_len)
+            next_t += 1 / fps
             try:
                 seq, frame, jpeg = self.cam.latest()
                 live = self.cam.is_live() and frame is not None
@@ -255,13 +342,13 @@ class Recorder:
                 was_live = live
                 with self._lock:
                     if live:
-                        if seq != last_seq:
-                            self._detect(frame)
+                        if seq != last_seq and time.time() - self._last_detect >= 0.1:  # detect at <= 10 fps
+                            self._detect(frame, s)
                             last_seq = seq
                         self.preroll.append(jpeg)
-                        self._tick(jpeg)
+                        self._tick(jpeg, s)
                     else:
-                        self.motion = False
+                        self.motion = self.event_active = False
                         if self.active:
                             self._stop_clip()
             except Exception:
@@ -272,7 +359,19 @@ class Recorder:
             elif delay < -1:
                 next_t = time.monotonic()
 
-    def _detect(self, frame):
+    def _ignore_mask(self, zones, shape):
+        if "1" not in zones:
+            return None
+        key, cached_shape, mask = self._mask_cache
+        if key != zones or cached_shape != shape:
+            grid = (np.frombuffer(zones.encode(), np.uint8) == ord("1")).reshape(GRID_H, GRID_W).astype(np.uint8)
+            mask = cv2.resize(grid, (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
+            self._mask_cache = (zones, shape, mask)
+        return mask
+
+    def _detect(self, frame, s):
+        now = time.time()
+        self._last_detect = now
         h, w = frame.shape[:2]
         small = cv2.resize(frame, (320, max(1, int(320 * h / w))))
         gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (21, 21), 0).astype(np.float32)
@@ -281,48 +380,80 @@ class Recorder:
             return
         diff = cv2.absdiff(gray, self._bg)
         cv2.accumulateWeighted(gray, self._bg, 0.05)
-        self.motion_level = float((diff > self.cfg["motion_pixel_threshold"]).mean() * 100)
-        self.motion = time.time() > self._warmup_until and self.motion_level >= self.cfg["motion_min_area_percent"]
-        if self.motion:
-            self.last_motion = time.time()
-
-    def _tick(self, jpeg):
-        now = time.time()
-        if not self.armed or self.mode == "off":
-            if self.active:
-                self._stop_clip()
+        changed = diff > self.cfg["motion_pixel_threshold"]
+        ignore = self._ignore_mask(s["ignore_zones"], gray.shape)
+        if ignore is not None:
+            changed &= ~ignore
+        if changed.mean() > 0.6:
+            # Most of the picture changed at once: a light switched on/off or the camera
+            # re-adjusted exposure. That is not movement, so re-learn the background.
+            self._bg = gray.copy()
+            self.motion, self.motion_level, self._cand_since = False, 0.0, 0.0
             return
-        if self.mode == "continuous":
-            if self.active and now - self.clip_started >= self.cfg["segment_minutes"] * 60:
-                self._stop_clip()
-            if not self.active:
-                self._start_clip("continuous", jpeg, with_preroll=False)
-                return
+        # Measure the largest moving object, so scattered sensor noise doesn't add up to "motion".
+        blobs = cv2.dilate(changed.astype(np.uint8) * 255, None, iterations=2)
+        contours, _ = cv2.findContours(blobs, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        largest = max((cv2.contourArea(c) for c in contours), default=0.0)
+        self.motion_level = float(largest / (gray.shape[0] * gray.shape[1]) * 100)
+        candidate = now > self._warmup_until and self.motion_level >= SENSITIVITY_AREA[s["sensitivity"]]
+        if candidate:
+            # Require movement that lasts ~0.3 s, which filters out flicker and single-frame glitches.
+            if not self._cand_since or now - self._last_cand > 0.5:
+                self._cand_since = now
+            self._last_cand = now
+            self.motion = now - self._cand_since >= 0.3
         else:
-            if self.active and (now - self.last_motion > self.cfg["postroll_seconds"]
-                                or now - self.clip_started > self.cfg["max_clip_minutes"] * 60):
+            self.motion = False
+        if self.motion:
+            self.last_motion = now
+
+    def _tick(self, jpeg, s):
+        now = time.time()
+        # Motion events and alerts happen in every mode, even when not recording.
+        if self.motion and not self.event_active:
+            self.event_active = True
+            log.info("Motion detected")
+            self.notifier.motion(jpeg)
+        elif self.event_active and now - self.last_motion > self.cfg["postroll_seconds"]:
+            self.event_active = False
+
+        mode = s["record_mode"]
+        if self.manual:
+            want = "manual"
+        elif mode == "continuous":
+            want = "continuous"
+        elif mode == "motion" and self.event_active:
+            want = "motion"
+        else:
+            want = None
+
+        rolled = False
+        if self.active:
+            limit = self.cfg["max_clip_minutes"] if self.kind == "motion" else self.cfg["segment_minutes"]
+            too_long = now - self.clip_started >= limit * 60
+            if want is None or self.clip_fps != s["record_fps"] or too_long:
                 self._stop_clip()
-            if not self.active and self.motion:
-                self._start_clip("motion", jpeg, with_preroll=True)
-                self.notifier.motion(jpeg)
-                return
+                rolled = too_long
+        if want and not self.active:
+            self._start_clip(want, jpeg, s["record_fps"], with_preroll=want != "continuous" and not rolled)
+            return
         if self.active:
             self._write(jpeg)
 
-    def _start_clip(self, kind, jpeg, with_preroll):
+    def _start_clip(self, kind, jpeg, fps, with_preroll):
         ts = dt.datetime.now()
         day = self.dir / ts.strftime("%Y-%m-%d")
         day.mkdir(parents=True, exist_ok=True)
         base = day / f"{ts:%H-%M-%S}_{kind}"
         base.with_name(base.name + ".jpg").write_bytes(jpeg)
-        self.active = True
+        self.active, self.kind, self.clip_fps = True, kind, fps
         self.clip_started = time.time()
-        log.info("Event started: %s", base.name)
+        log.info("Recording started: %s", base.name)
         if not self.ffmpeg:
             return
         self.tmp_path = base.with_name(base.name + ".mp4.tmp")
         cmd = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-               "-f", "image2pipe", "-framerate", str(self.fps), "-c:v", "mjpeg", "-i", "-",
+               "-f", "image2pipe", "-framerate", str(fps), "-c:v", "mjpeg", "-i", "-",
                "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
                "-c:v", "libx264", "-preset", "veryfast", "-crf", str(self.cfg["video_crf"]),
                "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4", str(self.tmp_path)]
@@ -333,11 +464,10 @@ class Recorder:
         except OSError as exc:
             log.error("Could not start ffmpeg: %s", exc)
             self.proc = None
-            errlog.close()
             return
-        errlog.close()
-        frames = list(self.preroll) if with_preroll else [jpeg]
-        for f in frames:
+        finally:
+            errlog.close()
+        for f in (list(self.preroll) if with_preroll else [jpeg]):
             self._write(f)
 
     def _write(self, jpeg):
@@ -351,8 +481,8 @@ class Recorder:
 
     def _stop_clip(self):
         proc, tmp = self.proc, self.tmp_path
-        self.active, self.proc, self.tmp_path = False, None, None
-        log.info("Event ended")
+        self.active, self.kind, self.proc, self.tmp_path = False, None, None, None
+        log.info("Recording stopped")
         if proc:
             threading.Thread(target=self._finish, args=(proc, tmp), daemon=True).start()
 
@@ -372,15 +502,18 @@ class Recorder:
             tmp.unlink(missing_ok=True)
 
     def status(self):
-        return {"mode": self.mode, "armed": self.armed, "recording": self.active,
-                "motion": self.motion, "motion_level": round(self.motion_level, 2),
-                "video": bool(self.ffmpeg)}
+        s = self.settings.get()
+        return {"mode": s["record_mode"], "manual": self.manual, "recording": self.active,
+                "recording_kind": self.kind, "motion": self.event_active,
+                "motion_level": round(self.motion_level, 2),
+                "trigger_level": SENSITIVITY_AREA[s["sensitivity"]],
+                "alerts": s["alerts_enabled"], "video": bool(self.ffmpeg)}
 
 
 # ---------------------------------------------------------------- storage
 
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-STEM_RE = re.compile(r"^\d{2}-\d{2}-\d{2}_(motion|continuous)$")
+STEM_RE = re.compile(r"^\d{2}-\d{2}-\d{2}_(motion|continuous|manual)$")
 
 
 def list_days(rec_dir):

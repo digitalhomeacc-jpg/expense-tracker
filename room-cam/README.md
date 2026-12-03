@@ -3,12 +3,14 @@
 Room Cam turns a Windows laptop and a USB webcam (made for the OBSBOT Meet, but any webcam works) into a private security camera that you can watch from your iPhone and iPad, at home or anywhere else.
 
 - **Live view** in the browser, and you can add it to your Home Screen so it works like an app
-- **Motion recording**: saves H.264 MP4 clips that play on iPhone, with a few seconds of footage from before the motion started. You can also choose 24/7 recording.
-- **Recordings tab** with thumbnails grouped by day. You can play, save or delete clips.
+- **A Record button** to start and stop recording yourself at any time
+- **Three recording modes**, which you can switch in the app: *On motion* (automatic), *Off* (only when you press Record) and *24/7*. Clips are H.264 MP4 files that play on iPhone and include a few seconds from before the motion started.
+- **Motion alerts on your iPhone and iPad** every time something moves, through the free ntfy app. You can turn them on or off in the app.
+- **Smart motion detection**: it ignores lights switching on and off and brief flickers. It has a sensitivity slider with a live meter, and you can mark **areas to ignore**, such as a ceiling fan, TV or window.
+- **Clips tab** with thumbnails grouped by day. You can play, save or delete clips.
 - **Password login**, with a lockout after 5 wrong tries
 - **Deletes old clips automatically**: after 14 days, or when they use more than 50 GB (you can change both)
 - **Runs unattended**: starts when you sign in, keeps the laptop awake, reconnects the camera and restarts if something crashes
-- **Optional motion alerts** on your phone through the free **ntfy** app
 - **Costs nothing**: all the parts are free, and nothing goes through someone else's cloud. Remote access uses **Tailscale**, which is free for personal use.
 
 ---
@@ -54,21 +56,22 @@ Also recommended:
 
 To stop Room Cam, run `windows\stop.bat`. To remove the autostart, run `windows\remove-autostart.bat`.
 
-## 4. Optional: motion alerts on your phone (free)
+## 4. Motion alerts and recording settings (in the app)
 
-1. Install **ntfy** from the App Store on the iPhone and iPad.
-2. In the app, subscribe to a topic with a long, hard-to-guess name, for example `roomcam-7f3k9q2xw8`. Anyone who knows the topic name can read your alerts.
-3. Put the same name in `config.json`: `"ntfy_topic": "roomcam-7f3k9q2xw8"`
-4. Optional: set `"public_url": "http://my-laptop:8080"` so that tapping an alert opens Room Cam.
-5. Restart Room Cam.
+Open Room Cam and tap the **Settings** tab:
 
-Alerts are text only by default. If you set `"ntfy_attach_snapshot": true`, each alert includes a photo. That photo goes through the public ntfy.sh server, so leave it off if privacy matters to you.
+- **Recording**: choose *On motion*, *Manual only* or *24/7*, and how smooth the recorded video is (frames per second).
+- **Motion sensitivity**: move in front of the camera and watch the bar. It should go past the white line when you move. If you get alerts when nobody is there, lower the sensitivity.
+- **Ignore areas**: tap or drag over parts of the picture that move on their own, such as a ceiling fan, TV, window or curtains.
+- **Phone alerts** (free): install **ntfy** from the App Store on each iPhone and iPad. Tap **+**, paste the topic name shown in Settings (use **Copy**), then tap **Subscribe**. Next, turn alerts on in Room Cam and tap **Send test alert**. You can choose between an alert for every motion event or at most one every 30 seconds, minute, 5 minutes or 15 minutes. You can also turn alerts off from the Live screen.
+
+Keep the topic name private, because anyone who knows it can read your alerts. Turning on **Include a photo** sends the snapshot through the public ntfy.sh server, which deletes it after a few hours. The free ntfy.sh service allows a few hundred alerts a day.
 
 ---
 
 ## Settings (`config.json`)
 
-Restart Room Cam after you change anything (run `stop.bat`, then start it again).
+Recording mode, alerts, sensitivity and ignore areas are set in the app's **Settings** tab (saved in `data\settings.json`). The settings below are in `config.json`. Restart Room Cam after you change any of them (run `stop.bat`, then start it again).
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -76,22 +79,18 @@ Restart Room Cam after you change anything (run `stop.bat`, then start it again)
 | `port` | `8080` | Web port |
 | `camera` | `0` | Camera number (try `1` if the wrong camera opens). It can also be a video file path or an RTSP URL. |
 | `camera_name` | `Room` | Label shown before the timestamp on the video |
-| `width` / `height` / `fps` | `1280` / `720` / `15` | Capture resolution and frame rate. 1920×1080 works, but uses more CPU and storage. |
+| `width` / `height` / `fps` | `1280` / `720` / `30` | Capture resolution and frame rate. 1920×1080 works, but uses more CPU and storage. |
 | `rotate` / `flip` | `0` / `false` | Rotate 90/180/270 degrees, or mirror the image |
-| `record_mode` | `motion` | `motion` saves clips when something moves, `continuous` records 24/7 in 10-minute files, `off` doesn't record |
-| `motion_min_area_percent` | `1.0` | How much of the picture must change to count as motion. Raise it (for example to `3`) if you get false alarms. Lower it (for example to `0.5`) to catch smaller movements. |
 | `motion_pixel_threshold` | `25` | How big a brightness change a single pixel needs before it counts as changed |
-| `preroll_seconds` / `postroll_seconds` | `3` / `10` | Seconds kept before the motion starts and after it stops |
+| `preroll_seconds` / `postroll_seconds` | `3` / `10` | Seconds kept before the motion starts, and how long without movement before a motion event ends |
 | `max_clip_minutes` | `10` | Longest single motion clip |
 | `segment_minutes` | `10` | File length in continuous mode |
-| `record_fps` | `10` | Frame rate of recorded video |
 | `video_crf` | `26` | Video quality: lower numbers mean better quality and bigger files (23 to 30 is sensible) |
-| `stream_max_fps` | `12` | Frame-rate cap for live view. Lower it to save mobile data. |
+| `stream_max_fps` | `30` | Frame-rate cap for live view. Lower it to save mobile data. |
 | `retention_days` | `14` | Delete recordings older than this |
 | `max_storage_gb` | `50` | Delete the oldest recordings when they use more than this |
 | `recordings_dir` | `recordings` | Where clips are saved (it can be another drive, for example `D:\\RoomCam`) |
 | `ffmpeg_path` | auto | Full path to `ffmpeg.exe` if Room Cam can't find it |
-| `ntfy_topic` | empty | Topic for phone alerts (empty means alerts are off) |
 
 Storage estimate at 720p: motion mode usually uses tens to a few hundred MB a day. Continuous mode uses about 300 to 700 MB an hour, depending on the scene.
 
@@ -103,6 +102,13 @@ Storage estimate at 720p: motion mode usually uses tens to a few hundred MB a da
 - **If live view freezes** after the phone has been locked for a while, tap **Reconnect** or switch tabs.
 - **Logs** are in `logs\roomcam.log`, with recording errors in `logs\ffmpeg.log`.
 - **Keep the laptop ventilated**, especially with the lid closed. Running it all the time is fine, but heat isn't.
+
+## Updating Room Cam
+
+1. Run `windows\stop.bat`, or close the Room Cam window.
+2. Download the new ZIP, extract it, and copy everything inside its `room-cam` folder into your Room Cam folder. Choose **Replace the files in the destination**.
+   Your `config.json`, settings, recordings and installed packages are not in the ZIP, so they stay as they are.
+3. Start Room Cam again.
 
 ## Files
 

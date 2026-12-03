@@ -12,45 +12,71 @@
 <title>Room Cam</title>
 <style>
   :root { color-scheme: dark; --bg: #12181f; --card: #1b232c; --line: #2c3845; --muted: #93a1b0;
-          --accent: #3b82f6; --red: #ef4444; --green: #22c55e; }
+          --accent: #3b82f6; --red: #ef4444; --green: #22c55e; --amber: #f59e0b; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin: 0; background: var(--bg); color: #e8edf2;
          font: 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
          padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-  header { display: flex; align-items: center; gap: 10px; padding: 12px 16px; }
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 16px; flex-wrap: wrap; }
   header h1 { font-size: 19px; margin: 0; flex: 1; }
   .tabs { display: flex; background: var(--card); border-radius: 10px; padding: 3px; }
-  .tabs button { background: none; border: 0; color: var(--muted); font: inherit; padding: 7px 14px; border-radius: 8px; }
+  .tabs button { background: none; border: 0; color: var(--muted); font: inherit; padding: 7px 12px; border-radius: 8px; }
   .tabs button.on { background: var(--line); color: #fff; }
-  main { max-width: 1100px; margin: 0 auto; padding: 0 12px 24px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 0 12px 32px; }
   .viewer { position: relative; background: #000; border-radius: 14px; overflow: hidden; aspect-ratio: 16/9; }
   .viewer img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .badges { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
   .badge { background: rgba(0,0,0,.6); padding: 4px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; }
   .badge.rec { color: #fff; background: var(--red); animation: blink 1.4s infinite; }
-  .badge.motion { background: #f59e0b; color: #000; }
-  @keyframes blink { 50% { opacity: .5; } }
+  .badge.motion { background: var(--amber); color: #000; }
+  @keyframes blink { 50% { opacity: .55; } }
   .viewer.big { position: fixed; inset: 0; z-index: 10; border-radius: 0; aspect-ratio: auto; }
   .viewer .close { display: none; position: absolute; top: max(10px, env(safe-area-inset-top)); left: 10px; }
   .viewer.big .close { display: block; }
   .controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
   .btn { background: var(--card); border: 1px solid var(--line); color: inherit; font: inherit;
-         padding: 10px 14px; border-radius: 10px; text-decoration: none; }
+         padding: 10px 14px; border-radius: 10px; text-decoration: none; cursor: pointer; }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .status { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
-  .stat { background: var(--card); border-radius: 12px; padding: 12px; }
-  .stat .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
-  .stat .v { font-size: 17px; font-weight: 600; margin-top: 4px; }
-  .switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .toggle { width: 50px; height: 30px; border-radius: 99px; background: var(--line); border: 0; position: relative; flex: none; }
+  .btn.rec { background: var(--red); border-color: var(--red); color: #fff; font-weight: 600; }
+  .btn.rec.on { background: #fff; color: var(--red); border-color: #fff; }
+  .btn:disabled { opacity: .5; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+  .card { background: var(--card); border-radius: 14px; padding: 14px; }
+  .card h2 { font-size: 16px; margin: 0 0 4px; }
+  .card p, .hint { color: var(--muted); font-size: 13px; margin: 4px 0 10px; line-height: 1.45; }
+  .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .v { font-size: 17px; font-weight: 600; margin-top: 4px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .row + .row { margin-top: 12px; }
+  .toggle { width: 50px; height: 30px; border-radius: 99px; background: var(--line); border: 0; position: relative; flex: none; cursor: pointer; }
   .toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: .2s; }
   .toggle.on { background: var(--green); }
   .toggle.on::after { left: 23px; }
+  .seg { display: flex; background: var(--bg); border-radius: 10px; padding: 3px; margin-top: 8px; }
+  .seg button { flex: 1; background: none; border: 0; color: var(--muted); font: inherit; font-size: 14px; padding: 8px 4px; border-radius: 8px; cursor: pointer; }
+  .seg button.on { background: var(--accent); color: #fff; font-weight: 600; }
+  select, input[type=text] { font: inherit; background: var(--bg); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .meter { position: relative; height: 14px; background: var(--bg); border-radius: 99px; overflow: hidden; margin: 10px 0 4px; }
+  .meter .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--green); transition: width .3s; }
+  .meter .fill.hot { background: var(--amber); }
+  .meter .mark { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; }
+  .zones { position: relative; border-radius: 10px; overflow: hidden; background: #000; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .zones img { width: 100%; display: block; pointer-events: none; }
+  .zones .grid { position: absolute; inset: 0; display: grid; }
+  .zones .grid div { border: 1px solid rgba(255,255,255,.12); }
+  .zones .grid div.off { background: rgba(239,68,68,.45); border-color: rgba(239,68,68,.7); }
+  .topic { display: flex; gap: 8px; }
+  .topic input { flex: 1; min-width: 0; font-family: ui-monospace, Menlo, monospace; font-size: 14px; }
+  ol { margin: 6px 0 10px; padding-left: 20px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+  ol b { color: #e8edf2; }
+  .msg { font-size: 13px; margin-top: 8px; min-height: 1em; }
+  .msg.ok { color: var(--green); } .msg.err { color: var(--red); }
   .days { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 10px; }
   .days button { flex: none; }
   .days button.on { background: var(--accent); border-color: var(--accent); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
-  .ev { background: var(--card); border-radius: 12px; overflow: hidden; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; }
+  .grid-ev { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+  .ev { background: var(--card); border-radius: 12px; overflow: hidden; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .ev img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; background: #000; }
   .ev div { padding: 8px 10px; display: flex; justify-content: space-between; color: var(--muted); font-size: 13px; }
   .ev b { color: #fff; font-weight: 600; }
@@ -60,6 +86,9 @@
   dialog video, dialog img { width: 100%; display: block; background: #000; max-height: 75vh; }
   dialog .bar { display: flex; gap: 8px; padding: 10px; align-items: center; }
   dialog .bar span { flex: 1; color: var(--muted); }
+  .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+           background: #fff; color: #000; padding: 8px 16px; border-radius: 99px; font-weight: 600; opacity: 0; transition: .25s; pointer-events: none; z-index: 20; }
+  .toast.show { opacity: 1; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -67,12 +96,14 @@
 <header>
   <h1>Room Cam</h1>
   <div class="tabs">
-    <button id="tab-live" class="on">Live</button>
-    <button id="tab-rec">Recordings</button>
+    <button data-tab="live" class="on">Live</button>
+    <button data-tab="rec">Clips</button>
+    <button data-tab="set">Settings</button>
   </div>
 </header>
 <main>
-  <section id="live-view">
+  <!-- ============ LIVE ============ -->
+  <section id="tab-live">
     <div class="viewer" id="viewer">
       <img id="live" alt="Live camera">
       <div class="badges">
@@ -83,25 +114,97 @@
       <button class="btn close" id="close-big">✕ Close</button>
     </div>
     <div class="controls">
-      <button class="btn primary" id="go-big">⛶ Full screen</button>
+      <button class="btn rec" id="rec-btn">● Record</button>
+      <button class="btn" id="go-big">⛶ Full screen</button>
       <a class="btn" href="/snapshot.jpg" target="_blank" id="snap">📷 Snapshot</a>
-      <button class="btn" id="reload">↻ Reconnect</button>
+      <button class="btn" id="reload">↻</button>
     </div>
-    <div class="status">
-      <div class="stat switch"><div><div class="k">Recording</div><div class="v" id="s-mode">–</div></div>
-        <button class="toggle" id="arm" aria-label="Recording on/off"></button></div>
-      <div class="stat"><div class="k">Camera</div><div class="v" id="s-cam">–</div></div>
-      <div class="stat"><div class="k">Storage</div><div class="v" id="s-disk">–</div></div>
-    </div>
-    <div class="controls">
-      <form method="post" action="/logout"><button class="btn">Sign out</button></form>
+    <div class="cards">
+      <div class="card">
+        <div class="k">Auto-record</div>
+        <div class="seg" data-setting="record_mode">
+          <button data-v="motion">On motion</button><button data-v="manual">Off</button><button data-v="continuous">24/7</button>
+        </div>
+        <p class="mode-hint"></p>
+      </div>
+      <div class="card">
+        <div class="row"><div><div class="k">Motion alerts</div><div class="v alerts-label">–</div></div>
+          <button class="toggle" data-setting="alerts_enabled" aria-label="Motion alerts on/off"></button></div>
+        <p>Phone notification every time motion is detected. <a href="#" class="go-set" style="color:var(--accent)">Set up</a></p>
+      </div>
+      <div class="card"><div class="k">Camera</div><div class="v" id="s-cam">–</div></div>
+      <div class="card"><div class="k">Storage</div><div class="v" id="s-disk">–</div></div>
     </div>
   </section>
 
-  <section id="rec-view" class="hidden">
+  <!-- ============ CLIPS ============ -->
+  <section id="tab-rec" class="hidden">
     <div class="days" id="days"></div>
-    <div class="grid" id="events"></div>
-    <div class="empty hidden" id="no-events">No recordings yet. Clips appear here when motion is detected.</div>
+    <div class="grid-ev" id="events"></div>
+    <div class="empty hidden" id="no-events">No recordings yet.</div>
+  </section>
+
+  <!-- ============ SETTINGS ============ -->
+  <section id="tab-set" class="hidden">
+    <div class="cards">
+      <div class="card">
+        <h2>Recording</h2>
+        <p>When should Room Cam save video? The <b>● Record</b> button on the Live screen always works too.</p>
+        <div class="seg" data-setting="record_mode">
+          <button data-v="motion">On motion</button><button data-v="manual">Manual only</button><button data-v="continuous">24/7</button>
+        </div>
+        <p class="mode-hint"></p>
+        <div class="row"><span>Recording smoothness</span>
+          <select id="record_fps"></select></div>
+        <p>More frames per second = smoother clips but bigger files.</p>
+      </div>
+
+      <div class="card">
+        <h2>Motion sensitivity</h2>
+        <p>Move in front of the camera: the bar should cross the white line. If you get alerts with nobody there, lower it.</p>
+        <input type="range" min="1" max="5" step="1" id="sensitivity">
+        <div class="row hint" style="margin:0"><span>Big movements only</span><span id="sens-label"></span><span>Tiny movements</span></div>
+        <div class="meter"><div class="fill" id="meter-fill"></div><div class="mark" id="meter-mark"></div></div>
+        <div class="hint" id="meter-text">–</div>
+      </div>
+
+      <div class="card" style="grid-column: 1 / -1">
+        <h2>Ignore areas</h2>
+        <p>Tap or drag over parts of the picture that move on their own: <b>ceiling fan, TV, window, curtains, mirror</b>. Red squares are ignored.</p>
+        <div class="zones" id="zones"><img id="zones-img" alt=""><div class="grid" id="zones-grid"></div></div>
+        <div class="controls"><button class="btn" id="zones-clear">Clear all</button><button class="btn" id="zones-refresh">Refresh picture</button></div>
+      </div>
+
+      <div class="card" style="grid-column: 1 / -1">
+        <div class="row"><h2>Phone alerts</h2>
+          <button class="toggle" data-setting="alerts_enabled" aria-label="Motion alerts on/off"></button></div>
+        <p>Room Cam sends alerts through the free <b>ntfy</b> app. One-time setup on each iPhone/iPad:</p>
+        <ol>
+          <li>Install <b>ntfy</b> from the App Store and open it. Allow notifications.</li>
+          <li>Tap <b>+</b>, paste this topic name, tap <b>Subscribe</b>:</li>
+        </ol>
+        <div class="topic"><input type="text" id="topic" readonly><button class="btn" id="copy-topic">Copy</button></div>
+        <ol start="3"><li>Turn alerts <b>on</b> above, then tap <b>Send test alert</b>.</li></ol>
+        <div class="controls"><button class="btn primary" id="test-alert">Send test alert</button></div>
+        <div class="msg" id="test-msg"></div>
+        <div class="row"><span>Alert</span>
+          <select id="alert_gap_seconds">
+            <option value="0">Every time there's motion</option>
+            <option value="30">At most every 30 seconds</option>
+            <option value="60">At most every minute</option>
+            <option value="300">At most every 5 minutes</option>
+            <option value="900">At most every 15 minutes</option>
+          </select></div>
+        <div class="row"><span>Include a photo in the alert</span>
+          <button class="toggle" data-setting="alert_snapshot" aria-label="Include photo"></button></div>
+        <p>Keep the topic name private: anyone who knows it can see your alerts. Photos pass through the ntfy.sh server (deleted after a few hours); leave photos off if you'd rather they never leave your laptop.</p>
+      </div>
+
+      <div class="card">
+        <h2>Account</h2>
+        <form method="post" action="/logout"><button class="btn">Sign out</button></form>
+      </div>
+    </div>
   </section>
 </main>
 
@@ -114,78 +217,175 @@
     <button class="btn primary" id="pclose">Close</button>
   </div>
 </dialog>
+<div class="toast" id="toast"></div>
 
 <script>
 const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
 const live = $('live');
-let lastStatus = null, currentDay = null, currentEvent = null;
+let tab = 'live', S = null, ST = null, currentDay = null, currentEvent = null;
+const SENS_NAMES = { 1: 'Low', 2: 'Medium-low', 3: 'Medium', 4: 'High', 5: 'Very high' };
+const MODE_HINTS = {
+  motion: 'Saves a clip whenever something moves.',
+  manual: 'Saves video only when you press ● Record. Motion alerts still work.',
+  continuous: 'Records all the time, in 10-minute files. Uses much more storage.',
+};
 
 async function api(path, opts) {
   const r = await fetch(path, opts);
   if (r.status === 401) { location.href = '/login'; throw new Error('auth'); }
-  return r.json();
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || 'Request failed');
+  return data;
 }
+const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+function toast(text) { const t = $('toast'); t.textContent = text; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 1600); }
 
-// ---- live stream (MJPEG). Stop it while the app is in the background to save data.
+// ---------- tabs
+function show(name) {
+  tab = name;
+  $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  for (const t of ['live', 'rec', 'set']) $('tab-' + t).classList.toggle('hidden', t !== name);
+  if (name === 'live') startStream(); else stopStream();
+  if (name === 'rec') loadDays();
+  if (name === 'set') { loadZonesImage(); }
+  refreshStatus();
+}
+$$('.tabs button').forEach(b => b.onclick = () => show(b.dataset.tab));
+$$('.go-set').forEach(a => a.onclick = e => { e.preventDefault(); show('set'); });
+
+// ---------- live stream (stopped while the app is in the background to save data)
 function startStream() { live.src = '/stream?t=' + Date.now(); }
 function stopStream() { live.removeAttribute('src'); }
-live.onerror = () => setTimeout(() => { if (!document.hidden && !$('live-view').classList.contains('hidden')) startStream(); }, 3000);
+live.onerror = () => setTimeout(() => { if (!document.hidden && tab === 'live') startStream(); }, 3000);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) stopStream();
-  else if (!$('live-view').classList.contains('hidden')) startStream();
+  if (document.hidden) stopStream(); else if (tab === 'live') startStream();
 });
 $('reload').onclick = startStream;
 $('go-big').onclick = () => $('viewer').classList.add('big');
 $('close-big').onclick = () => $('viewer').classList.remove('big');
 $('snap').onclick = e => { e.currentTarget.href = '/snapshot.jpg?t=' + Date.now(); };
+$('rec-btn').onclick = async () => {
+  if (!ST) return;
+  ST = await post('/api/record', { on: !ST.manual });
+  toast(ST.manual ? 'Recording started' : 'Recording stopped');
+  refreshStatus();
+};
 
-// ---- status
+// ---------- settings
+async function saveSetting(changes, msg) {
+  if (location.hostname !== 'localhost' && location.hostname !== '127.0.0.1')
+    changes.public_url = location.origin;        // tapping an alert opens Room Cam at this address
+  try { S = await post('/api/settings', changes); renderSettings(); toast(msg || 'Saved'); }
+  catch (e) { toast('Could not save: ' + e.message); }
+}
+function renderSettings() {
+  if (!S) return;
+  $$('.seg[data-setting="record_mode"] button').forEach(b => b.classList.toggle('on', b.dataset.v === S.record_mode));
+  $$('.mode-hint').forEach(p => p.textContent = MODE_HINTS[S.record_mode]);
+  $$('.toggle[data-setting]').forEach(t => t.classList.toggle('on', !!S[t.dataset.setting]));
+  $$('.alerts-label').forEach(l => l.textContent = S.alerts_enabled ? 'On' : 'Off');
+  $('sensitivity').value = S.sensitivity;
+  $('sens-label').textContent = SENS_NAMES[S.sensitivity];
+  $('topic').value = S.ntfy_topic;
+  $('alert_gap_seconds').value = String(S.alert_gap_seconds);
+  if (!$('record_fps').options.length)
+    for (const f of S.record_fps_choices) $('record_fps').add(new Option(`${f} fps`, f));
+  $('record_fps').value = String(S.record_fps);
+  renderZones();
+}
+async function loadSettings() { S = await api('/api/settings'); renderSettings(); }
+
+$$('.seg[data-setting="record_mode"] button').forEach(b =>
+  b.onclick = () => saveSetting({ record_mode: b.dataset.v }, 'Auto-record: ' + b.textContent));
+$$('.toggle[data-setting]').forEach(t => t.onclick = () => {
+  const k = t.dataset.setting, on = !S[k];
+  saveSetting({ [k]: on }, k === 'alerts_enabled' ? (on ? 'Alerts on' : 'Alerts off') : 'Saved');
+});
+$('sensitivity').oninput = e => { $('sens-label').textContent = SENS_NAMES[e.target.value]; };
+$('sensitivity').onchange = e => saveSetting({ sensitivity: +e.target.value });
+$('record_fps').onchange = e => saveSetting({ record_fps: +e.target.value });
+$('alert_gap_seconds').onchange = e => saveSetting({ alert_gap_seconds: +e.target.value });
+$('copy-topic').onclick = async () => {
+  const inp = $('topic');
+  try { await navigator.clipboard.writeText(inp.value); }
+  catch { inp.select(); inp.setSelectionRange(0, 999); document.execCommand('copy'); }
+  toast('Topic copied');
+};
+$('test-alert').onclick = async () => {
+  const m = $('test-msg'); m.className = 'msg'; m.textContent = 'Sending…';
+  try {
+    await saveSetting({}, 'Sending…');
+    await post('/api/test-alert');
+    m.className = 'msg ok'; m.textContent = 'Sent! It should appear on every device subscribed in ntfy within a few seconds.';
+  } catch (e) { m.className = 'msg err'; m.textContent = 'Failed: ' + e.message; }
+};
+
+// ---------- ignore zones (tap / drag to paint)
+let painting = null;
+function loadZonesImage() { $('zones-img').src = '/snapshot.jpg?t=' + Date.now(); }
+$('zones-refresh').onclick = loadZonesImage;
+function renderZones() {
+  const g = $('zones-grid'), [w, h] = S.grid;
+  if (g.children.length !== w * h) {
+    g.style.gridTemplateColumns = `repeat(${w}, 1fr)`;
+    g.style.gridTemplateRows = `repeat(${h}, 1fr)`;
+    g.replaceChildren(...Array.from({ length: w * h }, (_, i) => { const d = document.createElement('div'); d.dataset.i = i; return d; }));
+  }
+  [...g.children].forEach((d, i) => d.classList.toggle('off', S.ignore_zones[i] === '1'));
+}
+function paintAt(x, y) {
+  const el = document.elementFromPoint(x, y);
+  if (el && el.parentElement === $('zones-grid')) el.classList.toggle('off', painting);
+}
+$('zones').addEventListener('pointerdown', e => {
+  const el = document.elementFromPoint(e.clientX, e.clientY);
+  if (!el || el.parentElement !== $('zones-grid')) return;
+  painting = !el.classList.contains('off');
+  paintAt(e.clientX, e.clientY);
+  e.preventDefault();
+});
+$('zones').addEventListener('pointermove', e => { if (painting !== null) paintAt(e.clientX, e.clientY); });
+window.addEventListener('pointerup', () => {
+  if (painting === null) return;
+  painting = null;
+  const z = [...$('zones-grid').children].map(d => d.classList.contains('off') ? '1' : '0').join('');
+  if (z !== S.ignore_zones) saveSetting({ ignore_zones: z }, 'Ignore areas saved');
+});
+$('zones-clear').onclick = () => saveSetting({ ignore_zones: '0'.repeat(S.grid[0] * S.grid[1]) }, 'Ignore areas cleared');
+
+// ---------- status
 async function refreshStatus() {
   try {
-    const s = lastStatus = await api('/api/status');
+    const s = ST = await api('/api/status');
     $('b-rec').classList.toggle('hidden', !s.recording);
     $('b-motion').classList.toggle('hidden', !s.motion);
     $('b-conn').textContent = s.live ? 'LIVE' : 'NO CAMERA';
     $('b-conn').style.background = s.live ? 'rgba(34,197,94,.85)' : 'rgba(239,68,68,.85)';
     $('s-cam').textContent = s.live ? `OK · ${s.fps} fps` : s.camera;
     $('s-disk').textContent = `${s.storage_gb} / ${s.max_storage_gb} GB`;
-    $('s-mode').textContent = s.mode === 'off' ? 'Disabled in config'
-      : (s.armed ? (s.mode === 'continuous' ? 'On · 24/7' : 'On · on motion') : 'Paused')
-        + (s.video ? '' : ' (photos only)');
-    $('arm').classList.toggle('on', s.armed);
-    $('arm').disabled = s.mode === 'off';
+    const rb = $('rec-btn');
+    rb.classList.toggle('on', s.manual);
+    rb.textContent = s.manual ? '■ Stop recording' : '● Record';
+    // motion meter: bar scale = 3x the trigger level
+    const max = s.trigger_level * 3, pct = v => Math.min(100, v / max * 100);
+    $('meter-fill').style.width = pct(s.motion_level) + '%';
+    $('meter-fill').classList.toggle('hot', s.motion_level >= s.trigger_level);
+    $('meter-mark').style.left = pct(s.trigger_level) + '%';
+    $('meter-text').textContent = s.motion ? 'Motion detected!' : (s.live ? 'No motion' : 'Camera offline');
   } catch (e) {
     $('b-conn').textContent = 'OFFLINE';
     $('b-conn').style.background = 'rgba(239,68,68,.85)';
   }
 }
-$('arm').onclick = async () => {
-  if (!lastStatus) return;
-  await api('/api/arm', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ armed: !lastStatus.armed }) });
-  refreshStatus();
-};
-setInterval(() => { if (!document.hidden) refreshStatus(); }, 3000);
+setInterval(() => { if (!document.hidden && tab !== 'rec') refreshStatus(); }, 1000);
 
-// ---- tabs
-function show(tab) {
-  const isLive = tab === 'live';
-  $('tab-live').classList.toggle('on', isLive);
-  $('tab-rec').classList.toggle('on', !isLive);
-  $('live-view').classList.toggle('hidden', !isLive);
-  $('rec-view').classList.toggle('hidden', isLive);
-  if (isLive) startStream(); else { stopStream(); loadDays(); }
-}
-$('tab-live').onclick = () => show('live');
-$('tab-rec').onclick = () => show('rec');
-
-// ---- recordings
+// ---------- clips
 function dayLabel(d) {
-  const today = new Date(); const fmt = x => x.toISOString().slice(0, 10);
-  const local = new Date(today.getTime() - today.getTimezoneOffset() * 60000);
-  const yest = new Date(local.getTime() - 86400000);
-  if (d === fmt(local)) return 'Today';
-  if (d === fmt(yest)) return 'Yesterday';
+  const now = new Date(), local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+  const iso = x => x.toISOString().slice(0, 10);
+  if (d === iso(local)) return 'Today';
+  if (d === iso(new Date(local.getTime() - 86400000))) return 'Yesterday';
   return new Date(d + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 }
 async function loadDays() {
@@ -201,6 +401,7 @@ async function loadDays() {
   }
   loadEvents();
 }
+const KIND = { motion: 'motion', manual: 'manual', continuous: '24/7' };
 async function loadEvents() {
   const evs = currentDay ? await api('/api/events?day=' + currentDay) : [];
   const grid = $('events'); grid.replaceChildren();
@@ -211,7 +412,7 @@ async function loadEvents() {
     const info = document.createElement('div');
     const t = document.createElement('b'); t.textContent = ev.time;
     const k = document.createElement('span');
-    k.textContent = ev.in_progress ? 'recording…' : (ev.video ? `${ev.kind} · ${ev.size_mb || "<0.1"} MB` : 'photo');
+    k.textContent = ev.in_progress ? 'recording…' : (ev.video ? `${KIND[ev.kind]} · ${ev.size_mb || '<0.1'} MB` : 'photo');
     info.append(t, k); b.append(img, info);
     b.onclick = () => openEvent(ev);
     grid.appendChild(b);
@@ -230,11 +431,11 @@ function closePlayer() { $('pv').pause(); $('pv').removeAttribute('src'); $('pla
 $('pclose').onclick = closePlayer;
 $('pdel').onclick = async () => {
   if (!currentEvent || !confirm('Delete this recording?')) return;
-  await api('/api/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                             body: JSON.stringify({ id: currentEvent.id }) });
+  await post('/api/delete', { id: currentEvent.id });
   closePlayer(); loadDays();
 };
 
+loadSettings();
 startStream();
 refreshStatus();
 </script>

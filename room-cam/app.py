@@ -31,11 +31,11 @@ DEFAULTS = {
     "camera_name": "Room",
     "width": 1280,
     "height": 720,
-    "fps": 15,
+    "fps": 30,
     "rotate": 0,
     "flip": False,
     "jpeg_quality": 75,
-    "stream_max_fps": 12,
+    "stream_max_fps": 30,
     "record_mode": "motion",
     "record_fps": 10,
     "video_crf": 26,
@@ -51,7 +51,7 @@ DEFAULTS = {
     "ffmpeg_path": "",
     "ntfy_topic": "",
     "ntfy_server": "https://ntfy.sh",
-    "ntfy_cooldown_seconds": 120,
+    "ntfy_cooldown_seconds": 0,
     "ntfy_attach_snapshot": False,
     "public_url": "",
 }
@@ -84,9 +84,26 @@ def load_config():
     cfg = {**DEFAULTS, **{k: v for k, v in user.items() if k in DEFAULTS}}
     if len(cfg["password"]) < 8 or cfg["password"] == "CHANGE-ME-please":
         sys.exit("Set a password of at least 8 characters in config.json first.")
-    if cfg["record_mode"] not in ("motion", "continuous", "off"):
-        sys.exit('record_mode must be "motion", "continuous" or "off".')
+    if cfg["record_mode"] == "off":
+        cfg["record_mode"] = "manual"
+    if cfg["record_mode"] not in ("motion", "manual", "continuous"):
+        sys.exit('record_mode must be "motion", "manual" or "continuous".')
     return cfg
+
+
+def initial_settings(cfg):
+    """Starting values for the settings you can change in the app (saved in data/settings.json)."""
+    return {
+        "record_mode": cfg["record_mode"],
+        "record_fps": cfg["record_fps"] if cfg["record_fps"] in cam_mod.RECORD_FPS_CHOICES else 10,
+        "sensitivity": 3,
+        "ignore_zones": "0" * (cam_mod.GRID_W * cam_mod.GRID_H),
+        "alerts_enabled": bool(cfg["ntfy_topic"]),
+        "alert_snapshot": bool(cfg["ntfy_attach_snapshot"]),
+        "alert_gap_seconds": max(0, min(3600, int(cfg["ntfy_cooldown_seconds"]))),
+        "ntfy_topic": cfg["ntfy_topic"] or "roomcam-" + secrets.token_hex(8),
+        "public_url": cfg["public_url"],
+    }
 
 
 def secret_key():
@@ -124,7 +141,7 @@ def local_addresses():
     return sorted(a for a in addrs if not a.startswith("127."))
 
 
-def create_app(cfg, camera, recorder):
+def create_app(cfg, settings, camera, recorder, notifier):
     app = Flask(__name__, static_folder=None)
     app.secret_key = secret_key()
     app.config.update(
@@ -241,10 +258,35 @@ def create_app(cfg, camera, recorder):
             "retention_days": cfg["retention_days"],
         })
 
-    @app.post("/api/arm")
-    def arm():
-        recorder.set_armed((request.get_json(silent=True) or {}).get("armed"))
+    @app.post("/api/record")
+    def record():
+        recorder.set_manual((request.get_json(silent=True) or {}).get("on"))
         return jsonify(recorder.status())
+
+    def settings_payload(values):
+        return jsonify({**values, "grid": [cam_mod.GRID_W, cam_mod.GRID_H],
+                        "record_fps_choices": cam_mod.RECORD_FPS_CHOICES})
+
+    @app.get("/api/settings")
+    def get_settings():
+        return settings_payload(settings.get())
+
+    @app.post("/api/settings")
+    def set_settings():
+        try:
+            return settings_payload(settings.update(request.get_json(silent=True)))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @app.post("/api/test-alert")
+    def test_alert():
+        _, jpeg = camera.wait_frame(-1, timeout=0)
+        try:
+            notifier.test(jpeg)
+        except Exception as exc:
+            log.warning("Test alert failed: %s", exc)
+            return jsonify({"ok": False, "error": str(exc)}), 502
+        return jsonify({"ok": True})
 
     @app.get("/api/days")
     def days():
@@ -273,14 +315,16 @@ def main():
 
     camera = cam_mod.Camera(cfg)
     camera.start()
-    notifier = cam_mod.Notifier(cfg)
-    recorder = cam_mod.Recorder(cfg, camera, notifier, BASE, LOGS)
+    DATA.mkdir(exist_ok=True)
+    settings = cam_mod.Settings(DATA / "settings.json", initial_settings(cfg))
+    notifier = cam_mod.Notifier(cfg, settings)
+    recorder = cam_mod.Recorder(cfg, settings, camera, notifier, BASE, LOGS)
     recorder.start()
     threading.Thread(target=cam_mod.cleanup_loop,
                      args=(recorder.dir, cfg["retention_days"], cfg["max_storage_gb"]), daemon=True).start()
     threading.Thread(target=watchdog, args=(camera,), daemon=True).start()
 
-    app = create_app(cfg, camera, recorder)
+    app = create_app(cfg, settings, camera, recorder, notifier)
     port = cfg["port"]
     log.info("Room Cam running. Open one of these on your iPhone/iPad:")
     log.info("  http://%s:%d   (Tailscale name - works from anywhere)", socket.gethostname().lower(), port)

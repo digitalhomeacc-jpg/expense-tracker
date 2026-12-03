@@ -5,16 +5,12 @@
   "camera_name": "Room",
   "width": 1280,
   "height": 720,
-  "fps": 15,
+  "fps": 30,
+  "stream_max_fps": 30,
   "rotate": 0,
   "flip": false,
-  "record_mode": "motion",
-  "motion_min_area_percent": 1.0,
   "preroll_seconds": 3,
   "postroll_seconds": 10,
   "retention_days": 14,
-  "max_storage_gb": 50,
-  "ntfy_topic": "",
-  "ntfy_attach_snapshot": false,
-  "public_url": ""
+  "max_storage_gb": 50
 }
