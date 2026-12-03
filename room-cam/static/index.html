@@ -363,7 +363,8 @@ async function refreshStatus() {
     $('b-conn').textContent = s.live ? 'LIVE' : 'NO CAMERA';
     $('b-conn').style.background = s.live ? 'rgba(34,197,94,.85)' : 'rgba(239,68,68,.85)';
     $('s-cam').textContent = s.live ? `OK · ${s.fps} fps` : s.camera;
-    $('s-disk').textContent = `${s.storage_gb} / ${s.max_storage_gb} GB`;
+    const b = s.storage_bytes, used = b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB';
+    $('s-disk').textContent = `${used} of ${s.max_storage_gb} GB`;
     const rb = $('rec-btn');
     rb.classList.toggle('on', s.manual);
     rb.textContent = s.manual ? '■ Stop recording' : '● Record';

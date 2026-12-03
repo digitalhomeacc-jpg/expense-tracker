@@ -253,7 +253,7 @@ def create_app(cfg, settings, camera, recorder, notifier):
             "live": camera.is_live(),
             "fps": round(camera.fps, 1),
             **recorder.status(),
-            "storage_gb": round(cam_mod.storage_used(rec_dir) / 1e9, 2),
+            "storage_bytes": cam_mod.storage_used(rec_dir),
             "max_storage_gb": cfg["max_storage_gb"],
             "retention_days": cfg["retention_days"],
         })
