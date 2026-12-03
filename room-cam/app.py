@@ -1,0 +1,295 @@
+"""Room Cam - turn a Windows laptop + USB webcam into a private 24/7 camera you can view from iPhone/iPad."""
+
+import ctypes
+import hashlib
+import hmac
+import json
+import logging
+import logging.handlers
+import os
+import secrets
+import socket
+import sys
+import threading
+import time
+from datetime import timedelta
+from pathlib import Path
+
+from flask import Flask, Response, jsonify, redirect, request, send_from_directory, session
+
+import camera as cam_mod
+
+BASE = Path(__file__).resolve().parent
+DATA = BASE / "data"
+LOGS = BASE / "logs"
+STATIC = BASE / "static"
+
+DEFAULTS = {
+    "password": "",
+    "port": 8080,
+    "camera": 0,
+    "camera_name": "Room",
+    "width": 1280,
+    "height": 720,
+    "fps": 15,
+    "rotate": 0,
+    "flip": False,
+    "jpeg_quality": 75,
+    "stream_max_fps": 12,
+    "record_mode": "motion",
+    "record_fps": 10,
+    "video_crf": 26,
+    "motion_min_area_percent": 1.0,
+    "motion_pixel_threshold": 25,
+    "preroll_seconds": 3,
+    "postroll_seconds": 10,
+    "max_clip_minutes": 10,
+    "segment_minutes": 10,
+    "recordings_dir": "recordings",
+    "retention_days": 14,
+    "max_storage_gb": 50,
+    "ffmpeg_path": "",
+    "ntfy_topic": "",
+    "ntfy_server": "https://ntfy.sh",
+    "ntfy_cooldown_seconds": 120,
+    "ntfy_attach_snapshot": False,
+    "public_url": "",
+}
+
+log = logging.getLogger("roomcam")
+
+
+def setup_logging():
+    LOGS.mkdir(exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    fh = logging.handlers.RotatingFileHandler(LOGS / "roomcam.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+    fh.setFormatter(fmt)
+    sh = logging.StreamHandler()
+    sh.setFormatter(fmt)
+    log.setLevel(logging.INFO)
+    log.propagate = False
+    log.addHandler(fh)
+    log.addHandler(sh)
+
+
+def load_config():
+    path = BASE / "config.json"
+    if not path.exists():
+        sys.exit("config.json not found. Copy config.example.json to config.json and set a password.")
+    with open(path, encoding="utf-8") as f:
+        user = json.load(f)
+    unknown = set(user) - set(DEFAULTS)
+    if unknown:
+        log.warning("Ignoring unknown config keys: %s", ", ".join(sorted(unknown)))
+    cfg = {**DEFAULTS, **{k: v for k, v in user.items() if k in DEFAULTS}}
+    if len(cfg["password"]) < 8 or cfg["password"] == "CHANGE-ME-please":
+        sys.exit("Set a password of at least 8 characters in config.json first.")
+    if cfg["record_mode"] not in ("motion", "continuous", "off"):
+        sys.exit('record_mode must be "motion", "continuous" or "off".')
+    return cfg
+
+
+def secret_key():
+    DATA.mkdir(exist_ok=True)
+    path = DATA / "secret.key"
+    if not path.exists():
+        path.write_text(secrets.token_hex(32))
+    return path.read_text().strip()
+
+
+def keep_awake():
+    """Stop Windows from going to sleep while Room Cam is running."""
+    if os.name == "nt":
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+
+
+def watchdog(camera):
+    """If the webcam driver hangs inside a read, exit so start.bat restarts us cleanly."""
+    while True:
+        time.sleep(10)
+        if camera.read_started and time.time() - camera.read_started > 30:
+            log.error("Camera driver stopped responding - restarting Room Cam")
+            logging.shutdown()
+            os._exit(3)
+
+
+def local_addresses():
+    addrs = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            addrs.add(info[4][0])
+    except OSError:
+        pass
+    return sorted(a for a in addrs if not a.startswith("127."))
+
+
+def create_app(cfg, camera, recorder):
+    app = Flask(__name__, static_folder=None)
+    app.secret_key = secret_key()
+    app.config.update(
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        PERMANENT_SESSION_LIFETIME=timedelta(days=180),
+        SEND_FILE_MAX_AGE_DEFAULT=0,
+    )
+    pw_tag = hashlib.sha256(cfg["password"].encode()).hexdigest()[:16]  # changing the password logs everyone out
+    failures = {}
+    fail_lock = threading.Lock()
+    rec_dir = recorder.dir
+    for size, name in ((512, "icon.png"), (180, "apple-touch-icon.png")):
+        if not (DATA / name).exists():
+            cam_mod.make_icon(DATA / name, size)
+
+    public = {"/login", "/manifest.webmanifest", "/icon.png", "/apple-touch-icon.png", "/favicon.ico"}
+
+    @app.before_request
+    def require_login():
+        if request.path in public or session.get("v") == pw_tag:
+            return None
+        if request.path == "/" or request.path.endswith(".html"):
+            return redirect("/login")
+        return Response("Login required", 401)
+
+    @app.after_request
+    def headers(resp):
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        return resp
+
+    @app.get("/login")
+    def login_page():
+        return send_from_directory(STATIC, "login.html")
+
+    @app.post("/login")
+    def login():
+        ip = request.remote_addr or "?"
+        now = time.time()
+        with fail_lock:
+            recent = [t for t in failures.get(ip, []) if now - t < 900]
+            failures[ip] = recent
+            if len(recent) >= 5:
+                log.warning("Too many failed logins from %s", ip)
+                return redirect("/login?err=locked")
+        if hmac.compare_digest(request.form.get("password", "").encode(), cfg["password"].encode()):
+            session.clear()
+            session.permanent = True
+            session["v"] = pw_tag
+            log.info("Login from %s", ip)
+            return redirect("/")
+        with fail_lock:
+            failures[ip].append(now)
+        log.warning("Failed login from %s", ip)
+        time.sleep(1)
+        return redirect("/login?err=1")
+
+    @app.post("/logout")
+    def logout():
+        session.clear()
+        return redirect("/login")
+
+    @app.get("/")
+    def index():
+        return send_from_directory(STATIC, "index.html")
+
+    @app.get("/manifest.webmanifest")
+    def manifest():
+        return send_from_directory(STATIC, "manifest.webmanifest", mimetype="application/manifest+json")
+
+    @app.get("/icon.png")
+    @app.get("/favicon.ico")
+    def icon():
+        return send_from_directory(DATA, "icon.png")
+
+    @app.get("/apple-touch-icon.png")
+    def apple_icon():
+        return send_from_directory(DATA, "apple-touch-icon.png")
+
+    @app.get("/stream")
+    def stream():
+        min_gap = 1 / max(1, cfg["stream_max_fps"])
+
+        def gen():
+            seq, last_sent = -1, 0.0
+            while True:
+                seq, jpeg = camera.wait_frame(seq, timeout=2)
+                now = time.time()
+                if now - last_sent < min_gap:
+                    continue
+                last_sent = now
+                yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                       + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+
+        return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame",
+                        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @app.get("/snapshot.jpg")
+    def snapshot():
+        _, jpeg = camera.wait_frame(-1, timeout=0)
+        return Response(jpeg, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/status")
+    def status():
+        return jsonify({
+            "camera": camera.status,
+            "live": camera.is_live(),
+            "fps": round(camera.fps, 1),
+            **recorder.status(),
+            "storage_gb": round(cam_mod.storage_used(rec_dir) / 1e9, 2),
+            "max_storage_gb": cfg["max_storage_gb"],
+            "retention_days": cfg["retention_days"],
+        })
+
+    @app.post("/api/arm")
+    def arm():
+        recorder.set_armed((request.get_json(silent=True) or {}).get("armed"))
+        return jsonify(recorder.status())
+
+    @app.get("/api/days")
+    def days():
+        return jsonify(cam_mod.list_days(rec_dir))
+
+    @app.get("/api/events")
+    def events():
+        return jsonify(cam_mod.list_events(rec_dir, request.args.get("day", "")))
+
+    @app.post("/api/delete")
+    def delete():
+        ok = cam_mod.delete_event(rec_dir, (request.get_json(silent=True) or {}).get("id", ""))
+        return jsonify({"ok": ok}), (200 if ok else 400)
+
+    @app.get("/rec/<path:p>")
+    def recording(p):
+        return send_from_directory(rec_dir, p, conditional=True)
+
+    return app
+
+
+def main():
+    setup_logging()
+    cfg = load_config()
+    keep_awake()
+
+    camera = cam_mod.Camera(cfg)
+    camera.start()
+    notifier = cam_mod.Notifier(cfg)
+    recorder = cam_mod.Recorder(cfg, camera, notifier, BASE, LOGS)
+    recorder.start()
+    threading.Thread(target=cam_mod.cleanup_loop,
+                     args=(recorder.dir, cfg["retention_days"], cfg["max_storage_gb"]), daemon=True).start()
+    threading.Thread(target=watchdog, args=(camera,), daemon=True).start()
+
+    app = create_app(cfg, camera, recorder)
+    port = cfg["port"]
+    log.info("Room Cam running. Open one of these on your iPhone/iPad:")
+    log.info("  http://%s:%d   (Tailscale name - works from anywhere)", socket.gethostname().lower(), port)
+    for a in local_addresses():
+        log.info("  http://%s:%d", a, port)
+
+    from waitress import serve
+    serve(app, host="0.0.0.0", port=port, threads=16, channel_timeout=60, ident="roomcam")
+
+
+if __name__ == "__main__":
+    main()

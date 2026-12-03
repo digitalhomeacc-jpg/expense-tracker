@@ -1,0 +1,7 @@
+config.json
+.venv/
+data/
+logs/
+recordings/
+ffmpeg/
+__pycache__/

@@ -1,0 +1,9 @@
+{
+  "name": "Room Cam",
+  "short_name": "Room Cam",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#12181f",
+  "theme_color": "#12181f",
+  "icons": [{ "src": "/icon.png", "sizes": "512x512", "type": "image/png" }]
+}

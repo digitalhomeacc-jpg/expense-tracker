@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Room Cam">
+<meta name="theme-color" content="#12181f">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>Room Cam - Sign in</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #12181f;
+         color: #e8edf2; font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; padding: 24px; }
+  form { width: 100%; max-width: 340px; display: grid; gap: 14px; text-align: center; }
+  img { width: 72px; height: 72px; border-radius: 16px; margin: 0 auto 4px; }
+  h1 { margin: 0; font-size: 24px; }
+  p { margin: 0; color: #93a1b0; }
+  input, button { font: inherit; padding: 14px; border-radius: 12px; border: 1px solid #2c3845; }
+  input { background: #1b232c; color: inherit; font-size: 17px; }
+  button { background: #3b82f6; border: 0; color: #fff; font-weight: 600; }
+  .err { color: #f87171; min-height: 1.2em; }
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+  <img src="/apple-touch-icon.png" alt="">
+  <h1>Room Cam</h1>
+  <p>Enter the password from config.json</p>
+  <input type="password" name="password" placeholder="Password" autocomplete="current-password" required autofocus>
+  <button type="submit">Sign in</button>
+  <div class="err" id="err"></div>
+</form>
+<script>
+  const e = new URLSearchParams(location.search).get('err');
+  if (e) document.getElementById('err').textContent =
+    e === 'locked' ? 'Too many attempts. Try again in 15 minutes.' : 'Wrong password.';
+</script>
+</body>
+</html>

@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Room Cam">
+<meta name="theme-color" content="#12181f">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>Room Cam</title>
+<style>
+  :root { color-scheme: dark; --bg: #12181f; --card: #1b232c; --line: #2c3845; --muted: #93a1b0;
+          --accent: #3b82f6; --red: #ef4444; --green: #22c55e; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: var(--bg); color: #e8edf2;
+         font: 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 16px; }
+  header h1 { font-size: 19px; margin: 0; flex: 1; }
+  .tabs { display: flex; background: var(--card); border-radius: 10px; padding: 3px; }
+  .tabs button { background: none; border: 0; color: var(--muted); font: inherit; padding: 7px 14px; border-radius: 8px; }
+  .tabs button.on { background: var(--line); color: #fff; }
+  main { max-width: 1100px; margin: 0 auto; padding: 0 12px 24px; }
+  .viewer { position: relative; background: #000; border-radius: 14px; overflow: hidden; aspect-ratio: 16/9; }
+  .viewer img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .badges { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
+  .badge { background: rgba(0,0,0,.6); padding: 4px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+  .badge.rec { color: #fff; background: var(--red); animation: blink 1.4s infinite; }
+  .badge.motion { background: #f59e0b; color: #000; }
+  @keyframes blink { 50% { opacity: .5; } }
+  .viewer.big { position: fixed; inset: 0; z-index: 10; border-radius: 0; aspect-ratio: auto; }
+  .viewer .close { display: none; position: absolute; top: max(10px, env(safe-area-inset-top)); left: 10px; }
+  .viewer.big .close { display: block; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .btn { background: var(--card); border: 1px solid var(--line); color: inherit; font: inherit;
+         padding: 10px 14px; border-radius: 10px; text-decoration: none; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .status { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+  .stat { background: var(--card); border-radius: 12px; padding: 12px; }
+  .stat .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .stat .v { font-size: 17px; font-weight: 600; margin-top: 4px; }
+  .switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .toggle { width: 50px; height: 30px; border-radius: 99px; background: var(--line); border: 0; position: relative; flex: none; }
+  .toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: .2s; }
+  .toggle.on { background: var(--green); }
+  .toggle.on::after { left: 23px; }
+  .days { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 10px; }
+  .days button { flex: none; }
+  .days button.on { background: var(--accent); border-color: var(--accent); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+  .ev { background: var(--card); border-radius: 12px; overflow: hidden; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; }
+  .ev img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; background: #000; }
+  .ev div { padding: 8px 10px; display: flex; justify-content: space-between; color: var(--muted); font-size: 13px; }
+  .ev b { color: #fff; font-weight: 600; }
+  .empty { color: var(--muted); text-align: center; padding: 40px 0; }
+  dialog { background: var(--bg); color: inherit; border: 0; padding: 0; width: 100%; max-width: 1000px; border-radius: 14px; }
+  dialog::backdrop { background: rgba(0,0,0,.85); }
+  dialog video, dialog img { width: 100%; display: block; background: #000; max-height: 75vh; }
+  dialog .bar { display: flex; gap: 8px; padding: 10px; align-items: center; }
+  dialog .bar span { flex: 1; color: var(--muted); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Room Cam</h1>
+  <div class="tabs">
+    <button id="tab-live" class="on">Live</button>
+    <button id="tab-rec">Recordings</button>
+  </div>
+</header>
+<main>
+  <section id="live-view">
+    <div class="viewer" id="viewer">
+      <img id="live" alt="Live camera">
+      <div class="badges">
+        <span class="badge motion hidden" id="b-motion">MOTION</span>
+        <span class="badge rec hidden" id="b-rec">● REC</span>
+        <span class="badge" id="b-conn">Connecting…</span>
+      </div>
+      <button class="btn close" id="close-big">✕ Close</button>
+    </div>
+    <div class="controls">
+      <button class="btn primary" id="go-big">⛶ Full screen</button>
+      <a class="btn" href="/snapshot.jpg" target="_blank" id="snap">📷 Snapshot</a>
+      <button class="btn" id="reload">↻ Reconnect</button>
+    </div>
+    <div class="status">
+      <div class="stat switch"><div><div class="k">Recording</div><div class="v" id="s-mode">–</div></div>
+        <button class="toggle" id="arm" aria-label="Recording on/off"></button></div>
+      <div class="stat"><div class="k">Camera</div><div class="v" id="s-cam">–</div></div>
+      <div class="stat"><div class="k">Storage</div><div class="v" id="s-disk">–</div></div>
+    </div>
+    <div class="controls">
+      <form method="post" action="/logout"><button class="btn">Sign out</button></form>
+    </div>
+  </section>
+
+  <section id="rec-view" class="hidden">
+    <div class="days" id="days"></div>
+    <div class="grid" id="events"></div>
+    <div class="empty hidden" id="no-events">No recordings yet. Clips appear here when motion is detected.</div>
+  </section>
+</main>
+
+<dialog id="player">
+  <video id="pv" controls playsinline></video>
+  <img id="pi" alt="">
+  <div class="bar"><span id="pt"></span>
+    <a class="btn" id="pdl" download>Save</a>
+    <button class="btn" id="pdel">Delete</button>
+    <button class="btn primary" id="pclose">Close</button>
+  </div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const live = $('live');
+let lastStatus = null, currentDay = null, currentEvent = null;
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (r.status === 401) { location.href = '/login'; throw new Error('auth'); }
+  return r.json();
+}
+
+// ---- live stream (MJPEG). Stop it while the app is in the background to save data.
+function startStream() { live.src = '/stream?t=' + Date.now(); }
+function stopStream() { live.removeAttribute('src'); }
+live.onerror = () => setTimeout(() => { if (!document.hidden && !$('live-view').classList.contains('hidden')) startStream(); }, 3000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopStream();
+  else if (!$('live-view').classList.contains('hidden')) startStream();
+});
+$('reload').onclick = startStream;
+$('go-big').onclick = () => $('viewer').classList.add('big');
+$('close-big').onclick = () => $('viewer').classList.remove('big');
+$('snap').onclick = e => { e.currentTarget.href = '/snapshot.jpg?t=' + Date.now(); };
+
+// ---- status
+async function refreshStatus() {
+  try {
+    const s = lastStatus = await api('/api/status');
+    $('b-rec').classList.toggle('hidden', !s.recording);
+    $('b-motion').classList.toggle('hidden', !s.motion);
+    $('b-conn').textContent = s.live ? 'LIVE' : 'NO CAMERA';
+    $('b-conn').style.background = s.live ? 'rgba(34,197,94,.85)' : 'rgba(239,68,68,.85)';
+    $('s-cam').textContent = s.live ? `OK · ${s.fps} fps` : s.camera;
+    $('s-disk').textContent = `${s.storage_gb} / ${s.max_storage_gb} GB`;
+    $('s-mode').textContent = s.mode === 'off' ? 'Disabled in config'
+      : (s.armed ? (s.mode === 'continuous' ? 'On · 24/7' : 'On · on motion') : 'Paused')
+        + (s.video ? '' : ' (photos only)');
+    $('arm').classList.toggle('on', s.armed);
+    $('arm').disabled = s.mode === 'off';
+  } catch (e) {
+    $('b-conn').textContent = 'OFFLINE';
+    $('b-conn').style.background = 'rgba(239,68,68,.85)';
+  }
+}
+$('arm').onclick = async () => {
+  if (!lastStatus) return;
+  await api('/api/arm', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ armed: !lastStatus.armed }) });
+  refreshStatus();
+};
+setInterval(() => { if (!document.hidden) refreshStatus(); }, 3000);
+
+// ---- tabs
+function show(tab) {
+  const isLive = tab === 'live';
+  $('tab-live').classList.toggle('on', isLive);
+  $('tab-rec').classList.toggle('on', !isLive);
+  $('live-view').classList.toggle('hidden', !isLive);
+  $('rec-view').classList.toggle('hidden', isLive);
+  if (isLive) startStream(); else { stopStream(); loadDays(); }
+}
+$('tab-live').onclick = () => show('live');
+$('tab-rec').onclick = () => show('rec');
+
+// ---- recordings
+function dayLabel(d) {
+  const today = new Date(); const fmt = x => x.toISOString().slice(0, 10);
+  const local = new Date(today.getTime() - today.getTimezoneOffset() * 60000);
+  const yest = new Date(local.getTime() - 86400000);
+  if (d === fmt(local)) return 'Today';
+  if (d === fmt(yest)) return 'Yesterday';
+  return new Date(d + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+}
+async function loadDays() {
+  const days = await api('/api/days');
+  const box = $('days'); box.replaceChildren();
+  if (!days.includes(currentDay)) currentDay = days[0] || null;
+  for (const d of days) {
+    const b = document.createElement('button');
+    b.className = 'btn' + (d === currentDay ? ' on' : '');
+    b.textContent = dayLabel(d);
+    b.onclick = () => { currentDay = d; loadDays(); };
+    box.appendChild(b);
+  }
+  loadEvents();
+}
+async function loadEvents() {
+  const evs = currentDay ? await api('/api/events?day=' + currentDay) : [];
+  const grid = $('events'); grid.replaceChildren();
+  $('no-events').classList.toggle('hidden', evs.length > 0);
+  for (const ev of evs) {
+    const b = document.createElement('button'); b.className = 'ev';
+    const img = document.createElement('img'); img.loading = 'lazy'; img.src = ev.thumb;
+    const info = document.createElement('div');
+    const t = document.createElement('b'); t.textContent = ev.time;
+    const k = document.createElement('span');
+    k.textContent = ev.in_progress ? 'recording…' : (ev.video ? `${ev.kind} · ${ev.size_mb || "<0.1"} MB` : 'photo');
+    info.append(t, k); b.append(img, info);
+    b.onclick = () => openEvent(ev);
+    grid.appendChild(b);
+  }
+}
+function openEvent(ev) {
+  currentEvent = ev;
+  const v = $('pv'), i = $('pi');
+  v.classList.toggle('hidden', !ev.video); i.classList.toggle('hidden', !!ev.video);
+  if (ev.video) { v.src = ev.video; v.play().catch(() => {}); } else { i.src = ev.thumb; }
+  $('pdl').href = ev.video || ev.thumb;
+  $('pt').textContent = `${dayLabel(currentDay)} ${ev.time}`;
+  $('player').showModal();
+}
+function closePlayer() { $('pv').pause(); $('pv').removeAttribute('src'); $('player').close(); }
+$('pclose').onclick = closePlayer;
+$('pdel').onclick = async () => {
+  if (!currentEvent || !confirm('Delete this recording?')) return;
+  await api('/api/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                             body: JSON.stringify({ id: currentEvent.id }) });
+  closePlayer(); loadDays();
+};
+
+startStream();
+refreshStatus();
+</script>
+</body>
+</html>
