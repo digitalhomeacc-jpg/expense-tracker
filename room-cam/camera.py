@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+import wave
 from pathlib import Path
 
 import cv2
@@ -190,6 +191,7 @@ class Settings:
             "record_mode": lambda: v in ("motion", "manual", "continuous"),
             "alerts_enabled": lambda: isinstance(v, bool),
             "alert_snapshot": lambda: isinstance(v, bool),
+            "audio_record": lambda: isinstance(v, bool),
             "alert_gap_seconds": lambda: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 3600,
             "sensitivity": lambda: v in SENSITIVITY_AREA and not isinstance(v, bool),
             "record_fps": lambda: v in RECORD_FPS_CHOICES and not isinstance(v, bool),
@@ -276,7 +278,7 @@ class Recorder:
     "continuous" (24/7 in segments). The Record button works in every mode.
     """
 
-    def __init__(self, cfg, settings, camera, notifier, base, log_dir):
+    def __init__(self, cfg, settings, camera, notifier, base, log_dir, mic=None):
         self.cfg = cfg
         self.settings = settings
         self.cam = camera
@@ -287,7 +289,15 @@ class Recorder:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.log_dir = log_dir
         self.ffmpeg = find_ffmpeg(cfg, base)
-        self.preroll = collections.deque(maxlen=1)
+        self.mic = mic
+        self.preroll = collections.deque(maxlen=1)   # (time, jpeg)
+        self.wav = None
+        self.wav_path = None
+        self.audio_seq = 0
+        self.audio_offset = None
+        self.clip_t0 = 0.0
+        self.clip_tlast = 0.0
+        self.frames_written = 0
         self.manual = False
         self.motion = False          # motion seen in the latest frame
         self.event_active = False    # inside a motion event (motion + quiet period after it)
@@ -345,7 +355,7 @@ class Recorder:
                         if seq != last_seq and time.time() - self._last_detect >= 0.1:  # detect at <= 10 fps
                             self._detect(frame, s)
                             last_seq = seq
-                        self.preroll.append(jpeg)
+                        self.preroll.append((time.time(), jpeg))
                         self._tick(jpeg, s)
                     else:
                         self.motion = self.event_active = False
@@ -435,12 +445,14 @@ class Recorder:
                 self._stop_clip()
                 rolled = too_long
         if want and not self.active:
-            self._start_clip(want, jpeg, s["record_fps"], with_preroll=want != "continuous" and not rolled)
+            self._start_clip(want, jpeg, s, with_preroll=want != "continuous" and not rolled)
             return
         if self.active:
             self._write(jpeg)
+            self._write_audio()
 
-    def _start_clip(self, kind, jpeg, fps, with_preroll):
+    def _start_clip(self, kind, jpeg, s, with_preroll):
+        fps = s["record_fps"]
         ts = dt.datetime.now()
         day = self.dir / ts.strftime("%Y-%m-%d")
         day.mkdir(parents=True, exist_ok=True)
@@ -467,12 +479,60 @@ class Recorder:
             return
         finally:
             errlog.close()
-        for f in (list(self.preroll) if with_preroll else [jpeg]):
+        frames = list(self.preroll) if with_preroll else [(time.time(), jpeg)]
+        self.clip_t0, self.frames_written = frames[0][0], 0
+        for _, f in frames:
             self._write(f)
+        # Sound: start from the same moment as the first video frame (including the pre-roll).
+        if s["audio_record"] and self.mic is not None and self.mic.available:
+            try:
+                self.wav_path = base.with_name(base.name + ".wav.tmp")
+                self.wav = wave.open(str(self.wav_path), "wb")
+                self.wav.setnchannels(1)
+                self.wav.setsampwidth(2)
+                self.wav.setframerate(self.mic.rate)
+                self.audio_offset, self.audio_seq = None, -1
+                chunks = self.mic.since(self.clip_t0)
+                if chunks:
+                    self.audio_seq = chunks[0][0] - 1
+                else:
+                    self.audio_seq = self.mic.seq
+                self._write_audio()
+            except Exception as exc:
+                log.warning("Could not record sound: %s", exc)
+                self._close_wav(delete=True)
+
+    def _write_audio(self):
+        if self.wav is None:
+            return
+        try:
+            for seq, t, pcm, _ in self.mic.after(self.audio_seq):
+                if self.audio_offset is None:
+                    self.audio_offset = t - self.clip_t0
+                self.wav.writeframes(pcm)
+                self.audio_seq = seq
+        except Exception as exc:
+            log.warning("Sound recording stopped: %s", exc)
+            self._close_wav(delete=True)
+
+    def _close_wav(self, delete=False):
+        wav, path = self.wav, self.wav_path
+        self.wav, self.wav_path = None, None
+        if wav is not None:
+            try:
+                wav.close()
+            except Exception:
+                pass
+        if delete and path is not None:
+            path.unlink(missing_ok=True)
+            return None
+        return path
 
     def _write(self, jpeg):
         if not self.proc:
             return
+        self.frames_written += 1
+        self.clip_tlast = time.time()
         try:
             self.proc.stdin.write(jpeg)
         except (BrokenPipeError, OSError, ValueError) as exc:
@@ -481,13 +541,23 @@ class Recorder:
 
     def _stop_clip(self):
         proc, tmp = self.proc, self.tmp_path
+        wav_path = self._close_wav()
+        sound = None
+        if proc and wav_path and self.frames_written:
+            # Video frames are written on a timer that can drift a little; stretch the video so its
+            # length matches the real time that passed, which keeps sound and picture in sync.
+            nominal = self.frames_written / self.clip_fps
+            real = self.clip_tlast - self.clip_t0 + 1 / self.clip_fps
+            scale = min(2.0, max(0.5, real / nominal))
+            sound = (wav_path, scale, self.audio_offset or 0.0)
+        elif wav_path:
+            wav_path.unlink(missing_ok=True)
         self.active, self.kind, self.proc, self.tmp_path = False, None, None, None
         log.info("Recording stopped")
         if proc:
-            threading.Thread(target=self._finish, args=(proc, tmp), daemon=True).start()
+            threading.Thread(target=self._finish, args=(proc, tmp, sound), daemon=True).start()
 
-    @staticmethod
-    def _finish(proc, tmp):
+    def _finish(self, proc, tmp, sound):
         try:
             proc.stdin.close()
         except OSError:
@@ -496,10 +566,39 @@ class Recorder:
             proc.wait(timeout=120)
         except subprocess.TimeoutExpired:
             proc.kill()
-        if proc.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0:
-            tmp.rename(tmp.with_name(tmp.name[:-4]))  # drop ".tmp"
-        else:
+        final = tmp.with_name(tmp.name[:-4])  # drop ".tmp"
+        if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
             tmp.unlink(missing_ok=True)
+            if sound:
+                sound[0].unlink(missing_ok=True)
+            return
+        if sound and sound[0].exists() and sound[0].stat().st_size > 1000:
+            wav_path, scale, offset = sound
+            muxed = tmp.with_name(tmp.name.replace(".mp4.tmp", ".mux.tmp"))
+            cmd = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                   "-itsscale", f"{scale:.6f}", "-i", str(tmp)]
+            if offset > 0:
+                cmd += ["-itsoffset", f"{offset:.3f}"]
+            elif offset < 0:
+                cmd += ["-ss", f"{-offset:.3f}"]
+            cmd += ["-i", str(wav_path), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+                    "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", str(muxed)]
+            try:
+                with open(self.log_dir / "ffmpeg.log", "ab") as errlog:
+                    ok = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=errlog, timeout=300,
+                                        creationflags=NO_WINDOW).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                ok = False
+            wav_path.unlink(missing_ok=True)
+            if ok and muxed.exists():
+                os.replace(muxed, final)
+                tmp.unlink(missing_ok=True)
+                return
+            log.warning("Could not add sound to the clip - kept the video without sound")
+            muxed.unlink(missing_ok=True)
+        elif sound:
+            sound[0].unlink(missing_ok=True)
+        os.replace(tmp, final)
 
     def status(self):
         s = self.settings.get()

@@ -4,6 +4,7 @@ Room Cam turns a Windows laptop and a USB webcam (made for the OBSBOT Meet, but 
 
 - **Live view** in the browser, and you can add it to your Home Screen so it works like an app
 - **A Record button** to start and stop recording yourself at any time
+- **Sound**: clips include sound from the camera's microphone. **🔈 Listen** lets you hear the room live, and **🎤 Talk** plays your voice through the laptop speakers.
 - **Three recording modes**, which you can switch in the app: *On motion* (automatic), *Off* (only when you press Record) and *24/7*. Clips are H.264 MP4 files that play on iPhone and include a few seconds from before the motion started.
 - **Motion alerts on your iPhone and iPad** every time something moves, through the free ntfy app. You can turn them on or off in the app.
 - **Smart motion detection**: it ignores lights switching on and off and brief flickers. It has a sensitivity slider with a live meter, and you can mark **areas to ignore**, such as a ceiling fan, TV or window.
@@ -69,6 +70,26 @@ Keep the topic name private, because anyone who knows it can read your alerts. T
 
 ---
 
+## 5. Sound: listen and talk-back
+
+**Sound in clips** and **🔈 Listen** work straight away. You can turn sound recording off in **Settings → Recording**, where you can also see whether the microphone is working. If it says the microphone isn't available, open Windows **Settings → Privacy & security → Microphone** and turn on **"Let desktop apps access your microphone"**.
+
+On iPhone, if Listen plays no sound, turn up the volume and check the silent switch.
+
+**🎤 Talk** needs a secure `https://` address, because iPhones and iPads only let websites use the microphone on secure pages. Tailscale gives you one for free. This is a one-time setup:
+
+1. On the laptop, go to <https://login.tailscale.com/admin/dns>.
+   - Make sure **MagicDNS** is enabled.
+   - Under **HTTPS Certificates**, click **Enable**.
+2. On the laptop, press **Start**, type `cmd` and press Enter. Then run:
+   ```
+   tailscale serve --bg 8080
+   ```
+   It shows an address like `https://your-laptop.tail1234.ts.net`. That setting stays after a restart.
+3. On the iPhone and iPad, open **that https:// address** in Safari, sign in, and use **Add to Home Screen** again. You can delete the old icon.
+
+While you talk, the room's sound is muted on your phone so you don't hear your own voice echo back. Keep the laptop's volume turned up.
+
 ## Settings (`config.json`)
 
 Recording mode, alerts, sensitivity and ignore areas are set in the app's **Settings** tab (saved in `data\settings.json`). The settings below are in `config.json`. Restart Room Cam after you change any of them (run `stop.bat`, then start it again).
@@ -90,6 +111,7 @@ Recording mode, alerts, sensitivity and ignore areas are set in the app's **Sett
 | `retention_days` | `14` | Delete recordings older than this |
 | `max_storage_gb` | `50` | Delete the oldest recordings when they use more than this |
 | `recordings_dir` | `recordings` | Where clips are saved (it can be another drive, for example `D:\\RoomCam`) |
+| `audio_device` | `OBSBOT` | Which microphone to use: part of its name, or `off` for no sound. If no microphone matches, the default one is used. |
 | `ffmpeg_path` | auto | Full path to `ffmpeg.exe` if Room Cam can't find it |
 
 Storage estimate at 720p: motion mode usually uses tens to a few hundred MB a day. Continuous mode uses about 300 to 700 MB an hour, depending on the scene.
@@ -108,7 +130,8 @@ Storage estimate at 720p: motion mode usually uses tens to a few hundred MB a da
 1. Run `windows\stop.bat`, or close the Room Cam window.
 2. Download the new ZIP, extract it, and copy everything inside its `room-cam` folder into your Room Cam folder. Choose **Replace the files in the destination**.
    Your `config.json`, settings, recordings and installed packages are not in the ZIP, so they stay as they are.
-3. Start Room Cam again.
+3. Run `windows\install.bat` again. This adds any new packages an update needs, and it's safe to run more than once.
+4. Start Room Cam again.
 
 ## Files
 

@@ -39,6 +39,8 @@
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   .btn.rec { background: var(--red); border-color: var(--red); color: #fff; font-weight: 600; }
   .btn.rec.on { background: #fff; color: var(--red); border-color: #fff; }
+  .btn.listen.on { background: var(--green); border-color: var(--green); color: #fff; font-weight: 600; }
+  .btn.talk.on { background: var(--red); border-color: var(--red); color: #fff; font-weight: 600; animation: blink 1.4s infinite; }
   .btn:disabled { opacity: .5; }
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
   .card { background: var(--card); border-radius: 14px; padding: 14px; }
@@ -115,6 +117,8 @@
     </div>
     <div class="controls">
       <button class="btn rec" id="rec-btn">● Record</button>
+      <button class="btn listen" id="listen">🔈 Listen</button>
+      <button class="btn talk" id="talk">🎤 Talk</button>
       <button class="btn" id="go-big">⛶ Full screen</button>
       <a class="btn" href="/snapshot.jpg" target="_blank" id="snap">📷 Snapshot</a>
       <button class="btn" id="reload">↻</button>
@@ -157,6 +161,10 @@
         <div class="row"><span>Recording smoothness</span>
           <select id="record_fps"></select></div>
         <p>More frames per second = smoother clips but bigger files.</p>
+        <div class="row"><span>Record sound in clips</span>
+          <button class="toggle" data-setting="audio_record" aria-label="Record sound in clips"></button></div>
+        <div class="meter"><div class="fill" id="mic-fill"></div></div>
+        <div class="hint" id="mic-info">Microphone: –</div>
       </div>
 
       <div class="card">
@@ -297,9 +305,141 @@ function updateConnBadge() {
   else { b.textContent = `LIVE · ${viewFps} fps`; b.style.background = 'rgba(34,197,94,.85)'; }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) stopStream(); else if (tab === 'live') startStream();
+  if (document.hidden) { stopStream(); stopListen(); stopTalk(); } else if (tab === 'live') startStream();
 });
 $('reload').onclick = startStream;
+
+// ---------- live sound (pulled like the video: always the newest sound, never a backlog)
+let actx = null, listenGain = null, listenGen = 0, listenAbort = null, listening = false, nextPlay = 0;
+function audioCtx() {
+  if (!actx) {
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    listenGain = actx.createGain();
+    listenGain.connect(actx.destination);
+  }
+  return actx;
+}
+function setAudioSession() {   // lets iPhone play sound even when the silent switch is on
+  try { if (navigator.audioSession) navigator.audioSession.type = talking ? 'play-and-record' : 'playback'; } catch {}
+}
+async function startListen() {
+  setAudioSession();
+  const ctx = audioCtx();
+  await ctx.resume();
+  listening = true; renderAudioButtons();
+  const gen = ++listenGen;
+  let seq = -1, fails = 0;
+  nextPlay = 0;
+  while (gen === listenGen) {
+    listenAbort = new AbortController();
+    const timer = setTimeout(() => listenAbort.abort(), 8000);
+    try {
+      const r = await fetch('/audio?after=' + seq, { cache: 'no-store', signal: listenAbort.signal });
+      if (r.status === 401) { location.href = '/login'; return; }
+      if (r.status === 503) { toast('No microphone found on the laptop'); stopListen(); return; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      seq = Number(r.headers.get('X-Seq'));
+      const rate = Number(r.headers.get('X-Rate'));
+      const data = await r.arrayBuffer();
+      if (gen !== listenGen) return;
+      if (data.byteLength >= 2) {
+        const pcm = new Int16Array(data);
+        const buf = ctx.createBuffer(1, pcm.length, rate);
+        const ch = buf.getChannelData(0);
+        for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+        const src = ctx.createBufferSource();
+        src.buffer = buf; src.connect(listenGain);
+        const now = ctx.currentTime;
+        if (nextPlay < now + 0.05 || nextPlay > now + 1.2) nextPlay = now + 0.25;  // small cushion, drop any backlog
+        src.start(nextPlay);
+        nextPlay += buf.duration;
+      }
+      fails = 0;
+    } catch (e) {
+      if (gen !== listenGen) return;
+      fails++;
+      await sleep(Math.min(5000, 500 * fails));
+    } finally { clearTimeout(timer); }
+  }
+}
+function stopListen() {
+  listenGen++; listening = false;
+  if (listenAbort) listenAbort.abort();
+  renderAudioButtons();
+}
+$('listen').onclick = () => listening ? stopListen() : startListen();
+
+// ---------- talk-back: your phone's microphone -> laptop speakers
+let talking = false, talkStream = null, talkSrc = null, talkNode = null, talkMute = null, talkQueue = [], talkSending = false;
+async function startTalk() {
+  if (!window.isSecureContext || !navigator.mediaDevices) {
+    alert('Talking needs the secure https:// address of Room Cam (iPhones only allow the microphone on secure pages). Follow the "Talk-back" setup step, then open Room Cam using the https:// address.');
+    return;
+  }
+  try {
+    talkStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) {
+    toast('Microphone not allowed'); return;
+  }
+  talking = true;
+  setAudioSession();
+  const ctx = audioCtx();
+  await ctx.resume();
+  if (listenGain) listenGain.gain.value = 0;   // mute the room while you talk, so you don't hear yourself echo back
+  talkSrc = ctx.createMediaStreamSource(talkStream);
+  talkNode = ctx.createScriptProcessor(4096, 1, 1);
+  const ratio = ctx.sampleRate / 16000;
+  talkNode.onaudioprocess = e => {
+    if (!talking) return;
+    const input = e.inputBuffer.getChannelData(0);
+    const n = Math.floor(input.length / ratio), out = new Int16Array(n);
+    for (let i = 0; i < n; i++) {   // average to 16 kHz
+      const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.floor((i + 1) * ratio));
+      let sum = 0; for (let j = a; j < b; j++) sum += input[j];
+      out[i] = Math.max(-1, Math.min(1, sum / (b - a))) * 32767;
+    }
+    talkQueue.push(out);
+    sendTalk();
+  };
+  talkMute = ctx.createGain(); talkMute.gain.value = 0;   // the processor only runs while connected to the output
+  talkSrc.connect(talkNode); talkNode.connect(talkMute); talkMute.connect(ctx.destination);
+  renderAudioButtons();
+}
+async function sendTalk() {
+  if (talkSending || !talkQueue.length) return;
+  talkSending = true;
+  const parts = talkQueue.splice(0);
+  let total = parts.reduce((a, p) => a + p.length, 0);
+  while (total > 16000 && parts.length > 1) total -= parts.shift().length;   // slow connection: keep only the newest second
+  const body = new Int16Array(total);
+  let o = 0; for (const p of parts) { body.set(p, o); o += p.length; }
+  try {
+    const r = await fetch('/talk', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Rate': '16000' }, body });
+    if (r.status === 401) { location.href = '/login'; return; }
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({}));
+      toast(j.error || 'Talk-back failed'); stopTalk();
+    }
+  } catch (e) { /* network hiccup: the next chunk will try again */ }
+  finally { talkSending = false; if (talking && talkQueue.length) sendTalk(); }
+}
+function stopTalk() {
+  talking = false;
+  try { if (talkNode) talkNode.disconnect(); if (talkMute) talkMute.disconnect(); if (talkSrc) talkSrc.disconnect(); } catch {}
+  talkNode = talkMute = talkSrc = null;
+  if (talkStream) { talkStream.getTracks().forEach(t => t.stop()); talkStream = null; }
+  talkQueue = [];
+  if (listenGain) listenGain.gain.value = 1;
+  setAudioSession();
+  renderAudioButtons();
+}
+$('talk').onclick = () => talking ? stopTalk() : startTalk();
+function renderAudioButtons() {
+  $('listen').classList.toggle('on', listening);
+  $('listen').textContent = listening ? '🔊 Listening' : '🔈 Listen';
+  $('talk').classList.toggle('on', talking);
+  $('talk').textContent = talking ? '🎙 Talking… tap to stop' : '🎤 Talk';
+}
 $('go-big').onclick = () => $('viewer').classList.add('big');
 $('close-big').onclick = () => $('viewer').classList.remove('big');
 $('snap').onclick = e => { e.currentTarget.href = '/snapshot.jpg?t=' + Date.now(); };
@@ -396,6 +536,9 @@ $('zones-clear').onclick = () => saveSetting({ ignore_zones: '0'.repeat(S.grid[0
 async function refreshStatus() {
   try {
     const s = ST = await api('/api/status');
+    const m = s.mic || {};
+    $('mic-info').textContent = m.available ? `Microphone: ${m.device} — talk to test the bar` : `Microphone: ${m.status || 'not available'}`;
+    $('mic-fill').style.width = (m.level || 0) + '%';
     $('b-rec').classList.toggle('hidden', !s.recording);
     $('b-motion').classList.toggle('hidden', !s.motion);
     updateConnBadge();

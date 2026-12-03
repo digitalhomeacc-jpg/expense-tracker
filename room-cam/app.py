@@ -17,6 +17,7 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory, session
 
+import audio as audio_mod
 import camera as cam_mod
 
 BASE = Path(__file__).resolve().parent
@@ -49,6 +50,7 @@ DEFAULTS = {
     "retention_days": 14,
     "max_storage_gb": 50,
     "ffmpeg_path": "",
+    "audio_device": "OBSBOT",
     "ntfy_topic": "",
     "ntfy_server": "https://ntfy.sh",
     "ntfy_cooldown_seconds": 0,
@@ -97,6 +99,7 @@ def initial_settings(cfg):
         "record_mode": cfg["record_mode"],
         "record_fps": cfg["record_fps"] if cfg["record_fps"] in cam_mod.RECORD_FPS_CHOICES else 10,
         "sensitivity": 3,
+        "audio_record": True,
         "ignore_zones": "0" * (cam_mod.GRID_W * cam_mod.GRID_H),
         "alerts_enabled": bool(cfg["ntfy_topic"]),
         "alert_snapshot": bool(cfg["ntfy_attach_snapshot"]),
@@ -149,7 +152,7 @@ def local_addresses():
     return sorted(a for a in addrs if not a.startswith("127."))
 
 
-def create_app(cfg, settings, camera, recorder, notifier):
+def create_app(cfg, settings, camera, recorder, notifier, mic, speaker):
     app = Flask(__name__, static_folder=None)
     app.secret_key = secret_key()
     app.config.update(
@@ -157,6 +160,7 @@ def create_app(cfg, settings, camera, recorder, notifier):
         SESSION_COOKIE_SAMESITE="Lax",
         PERMANENT_SESSION_LIFETIME=timedelta(days=180),
         SEND_FILE_MAX_AGE_DEFAULT=0,
+        MAX_CONTENT_LENGTH=2_000_000,
     )
     pw_tag = hashlib.sha256(cfg["password"].encode()).hexdigest()[:16]  # changing the password logs everyone out
     failures = {}
@@ -261,6 +265,31 @@ def create_app(cfg, settings, camera, recorder, notifier):
         return Response(jpeg, mimetype="image/jpeg",
                         headers={"Cache-Control": "no-store", "X-Seq": str(seq)})
 
+    @app.get("/audio")
+    def audio_live():
+        """Live sound, pulled by the phone like the video: always the newest ~1 s at most."""
+        if not mic.available:
+            return Response("No microphone", 503)
+        try:
+            after = int(request.args.get("after", "-1"))
+        except ValueError:
+            after = -1
+        seq, pcm = mic.wait_live(after)
+        return Response(pcm, mimetype="application/octet-stream",
+                        headers={"Cache-Control": "no-store", "X-Seq": str(seq), "X-Rate": str(mic.rate // 2)})
+
+    @app.post("/talk")
+    def talk():
+        """Talk-back: 16-bit mono sound from the phone, played on the laptop speakers."""
+        try:
+            speaker.play(request.get_data(), int(request.headers.get("X-Rate", "0")))
+        except ValueError:
+            return Response("Bad sound data", 400)
+        except Exception as exc:
+            log.warning("Talk-back failed: %s", exc)
+            return jsonify({"error": "Could not play sound on the laptop: " + str(exc)}), 503
+        return Response(status=204)
+
     @app.get("/snapshot.jpg")
     def snapshot():
         _, jpeg = camera.wait_frame(-1, timeout=0)
@@ -274,6 +303,7 @@ def create_app(cfg, settings, camera, recorder, notifier):
             "fps": round(camera.fps, 1),
             "stream_max_fps": cfg["stream_max_fps"],
             **recorder.status(),
+            "mic": mic.status_info(),
             "storage_bytes": cam_mod.storage_used(rec_dir),
             "max_storage_gb": cfg["max_storage_gb"],
             "retention_days": cfg["retention_days"],
@@ -343,13 +373,16 @@ def main():
     DATA.mkdir(exist_ok=True)
     settings = cam_mod.Settings(DATA / "settings.json", initial_settings(cfg))
     notifier = cam_mod.Notifier(cfg, settings)
-    recorder = cam_mod.Recorder(cfg, settings, camera, notifier, BASE, LOGS)
+    mic = audio_mod.Microphone(cfg)
+    mic.start()
+    speaker = audio_mod.Speaker()
+    recorder = cam_mod.Recorder(cfg, settings, camera, notifier, BASE, LOGS, mic)
     recorder.start()
     threading.Thread(target=cam_mod.cleanup_loop,
                      args=(recorder.dir, cfg["retention_days"], cfg["max_storage_gb"]), daemon=True).start()
     threading.Thread(target=watchdog, args=(camera,), daemon=True).start()
 
-    app = create_app(cfg, settings, camera, recorder, notifier)
+    app = create_app(cfg, settings, camera, recorder, notifier, mic, speaker)
     port = cfg["port"]
     log.info("Room Cam running. Open one of these on your iPhone/iPad:")
     log.info("  http://%s:%d   (Tailscale name - works from anywhere)", socket.gethostname().lower(), port)
