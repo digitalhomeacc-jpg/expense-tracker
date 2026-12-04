@@ -16,6 +16,8 @@ import time
 from datetime import timedelta
 from pathlib import Path
 
+import cv2
+import numpy as np
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory, session
 
 import audio as audio_mod
@@ -287,15 +289,51 @@ def create_app(cfg, settings, camera, recorder, notifier, mic, speaker):
         return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame",
                         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
+    cursors = {}            # live-view session id -> {"seq": last frame sent, "used": time}
+    cursor_lock = threading.Lock()
+    small_cache = {}        # (seq, width, quality) -> smaller JPEG, shared by all viewers
+    small_lock = threading.Lock()
+
+    def smaller_jpeg(seq, jpeg, width, quality):
+        """Re-encode a frame smaller for slow connections (a 640-wide frame is ~5x less data)."""
+        key = (seq, width, quality)
+        with small_lock:
+            if key in small_cache:
+                return small_cache[key]
+        img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            return jpeg
+        h, w = img.shape[:2]
+        if width < w:
+            img = cv2.resize(img, (width, int(h * width / w) // 2 * 2), interpolation=cv2.INTER_AREA)
+        out = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
+        with small_lock:
+            if len(small_cache) > 64:
+                small_cache.clear()
+            small_cache[key] = out
+        return out
+
     @app.get("/frame")
     def frame():
-        """Newest frame for the live view. The phone asks for the next one only after showing
-        this one, so frames can never pile up and the picture stays live on slow connections."""
+        """Live view. The phone pulls frames (two in flight at most), so they can never pile up:
+        a slow connection gets fewer, smaller frames instead of an ever-growing delay."""
+        cid = request.args.get("c", "")[:40] or "default"
+        now = time.time()
+        with cursor_lock:
+            cur = cursors.get(cid)
+            if cur is None:
+                for k in [k for k, v in cursors.items() if now - v["used"] > 120]:
+                    del cursors[k]
+                cur = cursors[cid] = {"seq": -1, "used": now}
+            cur["used"] = now
+        seq, jpeg = camera.next_frame(cur, timeout=2)
         try:
-            after = int(request.args.get("after", "-1"))
+            width = int(request.args.get("w", "0"))
+            quality = int(request.args.get("q", "0"))
         except ValueError:
-            after = -1
-        seq, jpeg = camera.wait_frame(after, timeout=2)
+            width = quality = 0
+        if 160 <= width <= 1920 and 20 <= quality <= 95:
+            jpeg = smaller_jpeg(seq, jpeg, width, quality)
         return Response(jpeg, mimetype="image/jpeg",
                         headers={"Cache-Control": "no-store", "X-Seq": str(seq)})
 

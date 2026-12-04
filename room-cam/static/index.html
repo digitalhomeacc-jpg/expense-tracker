@@ -122,6 +122,13 @@
       <button class="btn" id="go-big">⛶ Full screen</button>
       <a class="btn" href="/snapshot.jpg" target="_blank" id="snap">📷 Snapshot</a>
       <button class="btn" id="reload">↻</button>
+      <select id="quality" aria-label="Live video quality" class="btn">
+        <option value="auto">Quality: Auto</option>
+        <option value="0">High (720p)</option>
+        <option value="1">Medium</option>
+        <option value="2">Low</option>
+        <option value="3">Very low</option>
+      </select>
     </div>
     <div class="cards">
       <div class="card">
@@ -265,44 +272,79 @@ $$('.go-set').forEach(a => a.onclick = e => { e.preventDefault(); show('set'); }
 // ---------- live stream (stopped while the app is in the background to save data)
 // The phone fetches one frame at a time and asks for the next only after showing it,
 // so a slow connection lowers the frame rate instead of building up delay.
-let streamGen = 0, streamAbort = null, shownFrames = 0, viewFps = 0, streamOk = false;
+let streamGen = 0, shownFrames = 0, viewFps = 0, streamOk = false;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function streamLoop(gen) {
-  let seq = -1, fails = 0;
+// Quality levels: [width, JPEG quality]. Level 0 is the camera's own frame (no re-encoding).
+const QUALITY = [[0, 0, 'HD'], [960, 65, 'Medium'], [640, 55, 'Low'], [424, 45, 'Very low']];
+let qualityChoice = localStorage.getItem('quality') || 'auto';
+let qLevel = qualityChoice === 'auto' ? (['localhost', '127.0.0.1'].includes(location.hostname) ? 0 : 2) : +qualityChoice;
+let fastSince = 0, streamAborts = [], shownSeq = -1, cursorId = '';
+$('quality').value = qualityChoice;
+$('quality').onchange = e => {
+  qualityChoice = e.target.value; localStorage.setItem('quality', qualityChoice);
+  if (qualityChoice !== 'auto') qLevel = +qualityChoice;
+  fastSince = 0; updateConnBadge();
+};
+// Auto quality: drop a level when the picture gets choppy, try a better one after 10 smooth seconds.
+function autoQuality() {
+  if (qualityChoice !== 'auto' || !streamOk || tab !== 'live' || document.hidden) return;
+  // Judge against what the camera actually delivers (it drops its own fps in a dim room).
+  const target = Math.min((ST && ST.fps) || 30, (ST && ST.stream_max_fps) || 30);
+  if (viewFps < Math.min(8, target * 0.6) && qLevel < QUALITY.length - 1) { qLevel++; fastSince = 0; }
+  else if (viewFps >= target * 0.8 && qLevel > 0) {
+    if (!fastSince) fastSince = performance.now();
+    else if (performance.now() - fastSince > 6000) { qLevel--; fastSince = 0; }
+  } else fastSince = 0;
+}
+async function streamWorker(gen) {
+  let fails = 0;
   while (gen === streamGen) {
     const t0 = performance.now();
-    streamAbort = new AbortController();
-    const timer = setTimeout(() => streamAbort.abort(), 8000);   // a dead connection is retried after 8 s
+    const ctrl = new AbortController(); streamAborts.push(ctrl);
+    const timer = setTimeout(() => ctrl.abort(), 8000);   // a dead connection is retried after 8 s
     try {
-      const r = await fetch('/frame?after=' + seq, { cache: 'no-store', signal: streamAbort.signal });
+      const [w, q] = QUALITY[qLevel];
+      const r = await fetch(`/frame?c=${cursorId}&w=${w}&q=${q}`, { cache: 'no-store', signal: ctrl.signal });
       if (r.status === 401) { location.href = '/login'; return; }
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      seq = Number(r.headers.get('X-Seq'));
-      const url = URL.createObjectURL(await r.blob());
-      if (gen !== streamGen) { URL.revokeObjectURL(url); return; }
-      const prev = live.src;
-      live.src = url;
-      await live.decode().catch(() => {});
-      if (prev.startsWith('blob:')) URL.revokeObjectURL(prev);
-      shownFrames++; fails = 0; streamOk = true;
+      const seq = Number(r.headers.get('X-Seq'));
+      const blob = await r.blob();
+      if (gen !== streamGen) return;
+      if (seq > shownSeq || seq < shownSeq - 1000) {   // ignore a frame that arrives after a newer one
+        shownSeq = seq;
+        const url = URL.createObjectURL(blob);
+        const prev = live.src;
+        live.src = url;
+        await live.decode().catch(() => {});
+        if (prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+        shownFrames++;
+      }
+      fails = 0; streamOk = true;
     } catch (e) {
       if (gen !== streamGen) return;
-      fails++; streamOk = false; updateConnBadge();
+      fails++; streamOk = false; shownSeq = -1; updateConnBadge();   // Room Cam may have restarted: accept any frame
       await sleep(Math.min(5000, 500 * fails));
       continue;
-    } finally { clearTimeout(timer); }
-    const gap = 1000 / ((ST && ST.stream_max_fps) || 30) - (performance.now() - t0);
+    } finally { clearTimeout(timer); streamAborts = streamAborts.filter(c => c !== ctrl); }
+    const gap = 2000 / ((ST && ST.stream_max_fps) || 30) - (performance.now() - t0);   // two workers share the fps cap
     if (gap > 0) await sleep(gap);
   }
 }
-function startStream() { stopStream(); streamLoop(++streamGen); }
-function stopStream() { streamGen++; if (streamAbort) streamAbort.abort(); }
-setInterval(() => { viewFps = shownFrames; shownFrames = 0; updateConnBadge(); }, 1000);
+function startStream() {
+  stopStream();
+  const gen = ++streamGen;
+  cursorId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  shownSeq = -1;
+  streamWorker(gen);
+  setTimeout(() => streamWorker(gen), 60);   // second request in flight hides the network round trip
+}
+function stopStream() { streamGen++; streamAborts.forEach(c => c.abort()); streamAborts = []; }
+setInterval(() => { viewFps = shownFrames; shownFrames = 0; autoQuality(); updateConnBadge(); }, 1000);
 function updateConnBadge() {
   const b = $('b-conn');
   if (!streamOk) { b.textContent = 'RECONNECTING…'; b.style.background = 'rgba(239,68,68,.85)'; }
   else if (ST && !ST.live) { b.textContent = 'NO CAMERA'; b.style.background = 'rgba(239,68,68,.85)'; }
-  else { b.textContent = `LIVE · ${viewFps} fps`; b.style.background = 'rgba(34,197,94,.85)'; }
+  else { b.textContent = `LIVE · ${viewFps} fps · ${QUALITY[qLevel][2]}`; b.style.background = 'rgba(34,197,94,.85)'; }
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { stopStream(); stopListen(); stopTalk(); } else if (tab === 'live') startStream();

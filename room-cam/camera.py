@@ -143,6 +143,18 @@ class Camera:
             self.last_frame_at = time.time()
             self.cond.notify_all()
 
+    def next_frame(self, cursor, timeout=2.0):
+        """Return a frame newer than cursor["seq"] and move the cursor forward.
+
+        A phone keeps two requests in flight sharing one cursor; because the check and the update
+        happen under the same lock, the two requests never receive the same frame.
+        On timeout the current frame is returned again (keeps the connection alive).
+        """
+        with self.cond:
+            if self.cond.wait_for(lambda: self.seq > cursor["seq"], timeout):
+                cursor["seq"] = self.seq
+            return self.seq, self.jpeg
+
     def wait_frame(self, last_seq, timeout=5.0):
         """Block until a frame newer than last_seq exists (or timeout). Returns (seq, jpeg)."""
         with self.cond:
