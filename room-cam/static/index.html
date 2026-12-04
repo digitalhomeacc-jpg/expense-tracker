@@ -24,7 +24,7 @@
   .tabs button.on { background: var(--line); color: #fff; }
   main { max-width: 1100px; margin: 0 auto; padding: 0 12px 32px; }
   .viewer { position: relative; background: #000; border-radius: 14px; overflow: hidden; aspect-ratio: 16/9; }
-  .viewer img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .viewer canvas { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
   .badges { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
   .badge { background: rgba(0,0,0,.6); padding: 4px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; }
   .badge.rec { color: #fff; background: var(--red); animation: blink 1.4s infinite; }
@@ -107,7 +107,7 @@
   <!-- ============ LIVE ============ -->
   <section id="tab-live">
     <div class="viewer" id="viewer">
-      <img id="live" alt="Live camera">
+      <canvas id="live" width="1280" height="720" aria-label="Live camera"></canvas>
       <div class="badges">
         <span class="badge motion hidden" id="b-motion">MOTION</span>
         <span class="badge rec hidden" id="b-rec">● REC</span>
@@ -238,6 +238,22 @@
 const $ = id => document.getElementById(id);
 const $$ = sel => document.querySelectorAll(sel);
 const live = $('live');
+const liveCtx = live.getContext('2d');
+// Decode a frame completely before it is shown, then paint it in one go: the old frame stays on
+// screen until the new one is ready, so there is no blank flash between frames (iPhone flicker).
+async function decodeFrame(blob) {
+  if (window.createImageBitmap) { try { return await createImageBitmap(blob); } catch (e) {} }
+  const url = URL.createObjectURL(blob), img = new Image();
+  img.src = url;
+  try { await img.decode(); } finally { URL.revokeObjectURL(url); }
+  return img;
+}
+function paintFrame(pic) {
+  const w = pic.width, h = pic.height;
+  if (live.width !== w || live.height !== h) { live.width = w; live.height = h; }
+  liveCtx.drawImage(pic, 0, 0, w, h);
+  if (pic.close) pic.close();
+}
 let tab = 'live', S = null, ST = null, currentDay = null, currentEvent = null;
 const SENS_NAMES = { 1: 'Low', 2: 'Medium-low', 3: 'Medium', 4: 'High', 5: 'Very high' };
 const MODE_HINTS = {
@@ -290,8 +306,14 @@ function autoQuality() {
   if (qualityChoice !== 'auto' || !streamOk || tab !== 'live' || document.hidden) return;
   // Judge against what the camera actually delivers (it drops its own fps in a dim room).
   const target = Math.min((ST && ST.fps) || 30, (ST && ST.stream_max_fps) || 30);
-  if (viewFps < Math.min(8, target * 0.6) && qLevel < QUALITY.length - 1) { qLevel++; fastSince = 0; }
-  else if (viewFps >= target * 0.8 && qLevel > 0) {
+  const now = performance.now();
+  if (viewFps < Math.min(8, target * 0.6) && qLevel < QUALITY.length - 1) {
+    // This level is too heavy for the connection: don't try it again for a while (30 s, 1 min, 2 min ... 10 min).
+    tooMuchWait[qLevel] = Math.min(600000, (tooMuchWait[qLevel] || 15000) * 2);
+    tooMuch[qLevel] = now + tooMuchWait[qLevel];
+    qLevel++; fastSince = 0;
+  }
+  else if (viewFps >= target * 0.8 && qLevel > 0 && now > (tooMuch[qLevel - 1] || 0)) {
     if (!fastSince) fastSince = performance.now();
     else if (performance.now() - fastSince > 6000) { qLevel--; fastSince = 0; }
   } else fastSince = 0;
@@ -310,14 +332,11 @@ async function streamWorker(gen) {
       const seq = Number(r.headers.get('X-Seq'));
       const blob = await r.blob();
       if (gen !== streamGen) return;
-      if (seq > shownSeq || seq < shownSeq - 1000) {   // ignore a frame that arrives after a newer one
-        shownSeq = seq;
-        const url = URL.createObjectURL(blob);
-        const prev = live.src;
-        live.src = url;
-        await live.decode().catch(() => {});
-        if (prev.startsWith('blob:')) URL.revokeObjectURL(prev);
-        shownFrames++;
+      const newer = s => s > shownSeq || s < shownSeq - 1000;   // ignore a frame that arrives after a newer one
+      if (newer(seq)) {
+        const pic = await decodeFrame(blob);
+        if (gen === streamGen && newer(seq)) { shownSeq = seq; paintFrame(pic); shownFrames++; }
+        else if (pic.close) pic.close();
       }
       fails = 0; streamOk = true;
     } catch (e) {
@@ -339,6 +358,7 @@ function startStream() {
   setTimeout(() => streamWorker(gen), 60);   // second request in flight hides the network round trip
 }
 function stopStream() { streamGen++; streamAborts.forEach(c => c.abort()); streamAborts = []; }
+let tooMuch = {}, tooMuchWait = {};   // level -> don't retry until this time (grows each time it fails)
 setInterval(() => { viewFps = shownFrames; shownFrames = 0; autoQuality(); updateConnBadge(); }, 1000);
 function updateConnBadge() {
   const b = $('b-conn');
